@@ -44,10 +44,17 @@ jobs:
           Get-ChildItem screens
           Get-Process | Where-Object { $_.Name -in "mpv", "YTM Lite" } | Stop-Process -Force -ErrorAction SilentlyContinue
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: screenshots
-          path: screens
+      - name: Publish screenshots to the 'screenshots' branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd screens
+          git init -q -b screenshots
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "UI screenshots for ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" screenshots
 
       - name: Re-zip without logs
         shell: pwsh
