@@ -2,12 +2,14 @@
 """
 YTM Lite - a lightweight YouTube Music player.
 
-Search uses YouTube Music's own search engine (via ytmusicapi).
-Playback is handled by mpv in audio-only mode (no video decoding, small buffers),
-so the whole thing typically sits around 60-100 MB of RAM instead of 500 MB+ for a browser tab.
+* Search, playlists, albums and links come from YouTube Music itself (ytmusicapi).
+* Audio is played by mpv (audio only, small buffers) -> low RAM, no browser.
+* UI: CustomTkinter. Closing the window keeps it running in the system tray.
 
-Requirements: Python 3.8+, mpv, `pip install ytmusicapi yt-dlp`
+Requirements (when running from source): Python 3.9+, mpv,
+    pip install -r requirements.txt
 """
+import io
 import json
 import os
 import queue
@@ -20,37 +22,80 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
-try:
-    from ytmusicapi import YTMusic
-except ImportError:  # pragma: no cover
-    print("Missing dependency: run  pip install ytmusicapi yt-dlp")
-    sys.exit(1)
+import customtkinter as ctk
+import requests
+from PIL import Image, ImageDraw, ImageTk
+from ytmusicapi import YTMusic
+import ytmusicapi
 
+APP = "YTM Lite"
 IS_WIN = os.name == "nt"
-# When packaged as an .exe (PyInstaller), look for mpv / yt-dlp next to the .exe
-HERE = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
-        else os.path.dirname(os.path.abspath(__file__)))
+IS_MAC = sys.platform == "darwin"
+FROZEN = getattr(sys, "frozen", False)
+# When packaged as an .exe, mpv / yt-dlp sit next to the .exe
+HERE = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
+POLL_SECONDS = 0.5
+INSTANCE_PORT = 47813
+
+# ---------------------------------------------------------------- theme
+BG = "#0e0e10"
+SIDEBAR = "#131316"
+CARD = "#18181c"
+CARD2 = "#202026"
+HOVER = "#2a2a31"
+FG = "#f4f4f5"
+DIM = "#9b9ba6"
+FAINT = "#5c5c66"
+ACCENT = "#ff2e55"
+ACCENT_H = "#ff5574"
+FONT = "Segoe UI" if IS_WIN else ("Helvetica Neue" if IS_MAC else "DejaVu Sans")
+
+EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+EQ_LABELS = ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"]
+EQ_PRESETS = {
+    "Flat":          [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "Bass Boost":    [6, 5, 4, 2, 0.5, 0, 0, 0, 0, 0],
+    "Bass Reducer":  [-6, -5, -4, -2, -0.5, 0, 0, 0, 0, 0],
+    "Treble Boost":  [0, 0, 0, 0, 0, 1, 2, 4, 5, 6],
+    "Vocal":         [-2, -2, -1, 1, 3, 4, 3, 1, 0, -1],
+    "Rock":          [5, 4, 3, 1, -1, -1, 1, 3, 4, 5],
+    "Pop":           [-1, 1, 3, 4, 3, 1, 0, -1, -1, -1],
+    "Electronic":    [5, 4, 1, 0, -2, 1, 0, 1, 4, 5],
+    "Hip-Hop":       [5, 4, 2, 3, -1, -1, 1, -1, 2, 3],
+    "Jazz":          [3, 2, 1, 2, -1, -1, 0, 1, 2, 3],
+    "Classical":     [4, 3, 2, 1, -1, -1, 0, 2, 3, 4],
+    "Acoustic":      [4, 4, 3, 1, 2, 2, 3, 3, 3, 2],
+    "Loudness":      [5, 3, 0, 0, -1, 0, -1, -3, 4, 2],
+    "Late Night":    [3, 2, 1, 0, -1, -1, 0, 1, 2, 1],
+}
 
 
-def _log_dir():
-    for d in (HERE, os.path.join(tempfile.gettempdir(), "YTM Lite")):
-        try:
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, ".w"), "w"):
-                pass
-            os.remove(os.path.join(d, ".w"))
-            return d
-        except OSError:
-            continue
-    return tempfile.gettempdir()
+# ---------------------------------------------------------------- paths / logging
+def _data_dir():
+    if IS_WIN:
+        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP)
+    elif IS_MAC:
+        d = os.path.expanduser("~/Library/Application Support/" + APP)
+    else:
+        d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ytm-lite")
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        d = os.path.join(tempfile.gettempdir(), APP)
+        os.makedirs(d, exist_ok=True)
+        return d
 
 
-LOG_DIR = _log_dir()
-LOG_FILE = os.path.join(LOG_DIR, "ytm_lite.log")
-MPV_LOG_FILE = os.path.join(LOG_DIR, "mpv.log")
+DATA_DIR = _data_dir()
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+AUTH_FILE = os.path.join(DATA_DIR, "browser.json")
+LOG_FILE = os.path.join(DATA_DIR, "ytm_lite.log")
+MPV_LOG_FILE = os.path.join(DATA_DIR, "mpv.log")
 
 
 def log(msg):
@@ -59,14 +104,10 @@ def log(msg):
             f.write(time.strftime("%H:%M:%S ") + str(msg).rstrip() + "\n")
     except OSError:
         pass
-POLL_SECONDS = 0.5
-
-# Colours (dark theme)
-BG, BG2, FG, DIM, ACCENT = "#121212", "#1e1e1e", "#f1f1f1", "#9a9a9a", "#ff4e45"
 
 
 def fmt_time(sec):
-    if sec is None:
+    if not sec:
         return "0:00"
     sec = int(sec)
     h, rem = divmod(sec, 3600)
@@ -74,23 +115,128 @@ def fmt_time(sec):
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def short(text, n):
+    text = text or ""
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
 def find_exe(name):
-    """Look next to this script first (handy on Windows), then on PATH, then in Python's Scripts dir."""
     exe = name + (".exe" if IS_WIN else "")
-    candidates = [
-        os.path.join(HERE, exe),
-        os.path.join(HERE, name, exe),
-        shutil.which(name),
-        os.path.join(os.path.dirname(sys.executable), "Scripts", exe),
-        os.path.join(os.path.dirname(sys.executable), exe),
-    ]
-    for c in candidates:
+    for c in (os.path.join(HERE, exe), os.path.join(HERE, name, exe), shutil.which(name),
+              os.path.join(os.path.dirname(sys.executable), "Scripts", exe),
+              os.path.join(os.path.dirname(sys.executable), exe)):
         if c and os.path.isfile(c):
             return c
     return None
 
 
-# --------------------------------------------------------------------------- mpv
+# ---------------------------------------------------------------- icons (drawn, no image files needed)
+def draw_icon(name, color, size=24, scale=2):
+    S = size * 4
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    c = color
+    w = max(2, int(S * 0.085))
+
+    def P(x, y):
+        return (x * S, y * S)
+
+    def box(x0, y0, x1, y1):
+        return [P(x0, y0), P(x1, y1)]
+
+    if name == "play":
+        d.polygon([P(.32, .2), P(.32, .8), P(.8, .5)], fill=c)
+    elif name == "pause":
+        d.rounded_rectangle(box(.26, .2, .42, .8), radius=S * .04, fill=c)
+        d.rounded_rectangle(box(.58, .2, .74, .8), radius=S * .04, fill=c)
+    elif name == "next":
+        d.polygon([P(.2, .22), P(.2, .78), P(.62, .5)], fill=c)
+        d.rounded_rectangle(box(.66, .22, .78, .78), radius=S * .03, fill=c)
+    elif name == "prev":
+        d.polygon([P(.8, .22), P(.8, .78), P(.38, .5)], fill=c)
+        d.rounded_rectangle(box(.22, .22, .34, .78), radius=S * .03, fill=c)
+    elif name == "shuffle":
+        d.line([P(.12, .3), P(.32, .3), P(.62, .7), P(.78, .7)], fill=c, width=w, joint="curve")
+        d.line([P(.12, .7), P(.32, .7), P(.62, .3), P(.78, .3)], fill=c, width=w, joint="curve")
+        d.polygon([P(.74, .18), P(.74, .42), P(.92, .3)], fill=c)
+        d.polygon([P(.74, .58), P(.74, .82), P(.92, .7)], fill=c)
+    elif name in ("repeat", "repeat1"):
+        d.rounded_rectangle(box(.14, .28, .86, .76), radius=S * .14, outline=c, width=w)
+        d.rectangle(box(.42, .2, .6, .36), fill=(0, 0, 0, 0))
+        d.polygon([P(.5, .16), P(.5, .4), P(.66, .28)], fill=c)
+        if name == "repeat1":
+            d.line([P(.5, .44), P(.5, .64)], fill=c, width=w)
+    elif name in ("volume", "mute"):
+        d.polygon([P(.1, .38), P(.27, .38), P(.48, .18), P(.48, .82), P(.27, .62), P(.1, .62)], fill=c)
+        if name == "volume":
+            d.arc(box(.36, .3, .7, .7), -55, 55, fill=c, width=w)
+            d.arc(box(.32, .14, .9, .86), -55, 55, fill=c, width=w)
+        else:
+            d.line([P(.62, .36), P(.88, .64)], fill=c, width=w)
+            d.line([P(.62, .64), P(.88, .36)], fill=c, width=w)
+    elif name == "search":
+        d.ellipse(box(.14, .14, .62, .62), outline=c, width=w)
+        d.line([P(.56, .56), P(.86, .86)], fill=c, width=int(w * 1.3))
+    elif name == "library":
+        d.rounded_rectangle(box(.16, .16, .27, .84), radius=S * .03, fill=c)
+        d.rounded_rectangle(box(.37, .16, .48, .84), radius=S * .03, fill=c)
+        d.polygon([P(.57, .22), P(.67, .17), P(.88, .78), P(.78, .83)], fill=c)
+    elif name == "queue":
+        for y, x1 in ((.26, .86), (.46, .86), (.66, .48)):
+            d.line([P(.14, y), P(x1, y)], fill=c, width=w)
+        d.polygon([P(.6, .56), P(.6, .86), P(.88, .71)], fill=c)
+    elif name == "eq":
+        for x, k in ((.25, .62), (.5, .34), (.75, .56)):
+            d.line([P(x, .14), P(x, .86)], fill=c, width=max(2, w // 2))
+            d.ellipse(box(x - .09, k - .09, x + .09, k + .09), fill=c)
+    elif name == "account":
+        d.ellipse(box(.34, .12, .66, .44), outline=c, width=w)
+        d.arc(box(.16, .52, .84, 1.16), 180, 360, fill=c, width=w)
+    elif name == "mini":
+        d.rounded_rectangle(box(.1, .2, .9, .8), radius=S * .08, outline=c, width=w)
+        d.rounded_rectangle(box(.48, .48, .8, .72), radius=S * .04, fill=c)
+    elif name == "note":
+        d.ellipse(box(.22, .58, .5, .82), fill=c)
+        d.line([P(.47, .7), P(.47, .18)], fill=c, width=w)
+        d.polygon([P(.47, .16), P(.78, .26), P(.78, .4), P(.47, .3)], fill=c)
+    elif name == "back":
+        d.line([P(.62, .18), P(.3, .5), P(.62, .82)], fill=c, width=int(w * 1.2), joint="curve")
+    elif name == "link":
+        d.rounded_rectangle(box(.08, .34, .56, .66), radius=S * .16, outline=c, width=w)
+        d.rounded_rectangle(box(.44, .34, .92, .66), radius=S * .16, outline=c, width=w)
+    elif name == "heart":
+        d.ellipse(box(.12, .18, .52, .56), fill=c)
+        d.ellipse(box(.48, .18, .88, .56), fill=c)
+        d.polygon([P(.14, .44), P(.86, .44), P(.5, .86)], fill=c)
+    return im.resize((size * scale, size * scale), Image.LANCZOS)
+
+
+def app_icon(size=256):
+    S = size * 4
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, S - 1, S - 1], radius=S * .24, fill=ACCENT)
+    d.ellipse([S * .2, S * .2, S * .8, S * .8], outline="white", width=int(S * .06))
+    d.polygon([(S * .43, S * .36), (S * .43, S * .64), (S * .65, S * .5)], fill="white")
+    return im.resize((size, size), Image.LANCZOS)
+
+
+def rounded(im, radius):
+    im = im.convert("RGBA")
+    mask = Image.new("L", im.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, im.size[0] - 1, im.size[1] - 1], radius=radius, fill=255)
+    im.putalpha(mask)
+    return im
+
+
+def placeholder_cover(px):
+    im = Image.new("RGBA", (px, px), CARD2)
+    note = draw_icon("note", FAINT, size=px // 4, scale=2)
+    im.paste(note, ((px - note.width) // 2, (px - note.height) // 2), note)
+    return rounded(im, px // 8)
+
+
+# ---------------------------------------------------------------- mpv
 class MPV:
     """Minimal mpv JSON-IPC client. All calls must come from a single thread."""
 
@@ -99,35 +245,19 @@ class MPV:
         if not mpv:
             raise RuntimeError(
                 "mpv was not found.\n\nInstall mpv (https://mpv.io/installation/) and make sure it is "
-                "on your PATH, or put mpv.exe in the same folder as this script."
-            )
+                "on your PATH, or put mpv.exe in the same folder as this program.")
         tag = f"ytmlite-{os.getpid()}"
         self.path = rf"\\.\pipe\{tag}" if IS_WIN else os.path.join(tempfile.gettempdir(), tag + ".sock")
-        args = [
-            mpv,
-            "--idle=yes",
-            "--no-config",
-            "--no-video",
-            "--no-terminal",
-            "--audio-display=no",
-            f"--input-ipc-server={self.path}",
-            "--ytdl=yes",
-            "--ytdl-format=bestaudio/best",
-            # keep buffers small -> low RAM (default demuxer cache is 150 MiB)
-            "--cache=yes",
-            "--demuxer-max-bytes=6MiB",
-            "--demuxer-max-back-bytes=2MiB",
-            "--volume=70",
-            f"--log-file={MPV_LOG_FILE}",
-        ]
+        args = [mpv, "--idle=yes", "--no-config", "--no-video", "--no-terminal", "--audio-display=no",
+                f"--input-ipc-server={self.path}", "--ytdl=yes", "--ytdl-format=bestaudio/best",
+                "--cache=yes", "--demuxer-max-bytes=6MiB", "--demuxer-max-back-bytes=2MiB",
+                "--volume=70", "--audio-client-name=YTM Lite", f"--log-file={MPV_LOG_FILE}"]
         ytdlp = find_exe("yt-dlp")
         if ytdlp:
             args.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp}")
-        flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
-        self.proc = subprocess.Popen(
-            args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=flags,
-        )
+        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL,
+                                     creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
         self._buf = b""
         self._rid = 0
         self._connect()
@@ -171,17 +301,12 @@ class MPV:
         return self.request("get_property", prop)
 
     def quit(self):
-        try:
-            self.request("quit")
-        except Exception:
-            pass
-        try:
-            self._close()
-        except Exception:
-            pass
-        try:
-            self.proc.wait(timeout=2)
-        except Exception:
+        for fn in (lambda: self.request("quit"), self._close, lambda: self.proc.wait(timeout=2)):
+            try:
+                fn()
+            except Exception:
+                pass
+        if self.proc.poll() is None:
             self.proc.kill()
         if not IS_WIN:
             try:
@@ -191,13 +316,13 @@ class MPV:
 
 
 class Engine(threading.Thread):
-    """Owns the mpv connection. GUI sends commands via .send(); state comes back on `out` queue."""
+    """Owns the mpv connection. GUI sends commands via .send(); state comes back on `out`."""
 
     def __init__(self, mpv, out):
         super().__init__(daemon=True)
         self.mpv, self.out = mpv, out
         self.cmds = queue.Queue()
-        self.state = "idle"  # idle | loading | playing
+        self.state = "idle"
         self.t0 = 0.0
         self.running = True
 
@@ -217,6 +342,11 @@ class Engine(threading.Thread):
             m.request("seek", a[0], "absolute")
         elif name == "volume":
             m.request("set_property", "volume", a[0])
+        elif name == "mute":
+            m.request("set_property", "mute", a[0])
+        elif name == "af":
+            m.request("set_property", "af", a[0])
+            log(f"audio filter: {m.get('af')}")
         elif name == "stop":
             m.request("stop")
             self.state = "idle"
@@ -240,20 +370,16 @@ class Engine(threading.Thread):
                 if self.state == "loading":
                     if not idle:
                         self.state = "playing"
-                    elif time.time() - self.t0 > 30:  # never started -> treat as failed
+                    elif time.time() - self.t0 > 30:
                         self.state = "idle"
                         self.out.put(("ended", "failed"))
                 elif self.state == "playing" and idle:
                     self.state = "idle"
                     self.out.put(("ended", "eof"))
-                self.out.put(("status", {
-                    "pos": m.get("time-pos"),
-                    "dur": m.get("duration"),
-                    "paused": bool(m.get("pause")),
-                    "idle": idle,
-                    "loading": self.state == "loading",
-                    "volume": m.get("volume"),
-                }))
+                pos = m.get("time-pos")
+                self.out.put(("status", {"pos": pos, "dur": m.get("duration"),
+                                         "paused": bool(m.get("pause")), "idle": idle,
+                                         "loading": self.state == "loading" or (not idle and pos is None)}))
         except (OSError, ConnectionError) as e:
             if self.running:
                 self.out.put(("fatal", f"Lost connection to mpv: {e}"))
@@ -261,226 +387,1095 @@ class Engine(threading.Thread):
             self.mpv.quit()
 
 
-# --------------------------------------------------------------------------- data
-def track_from(item):
-    vid = item.get("videoId")
-    if not vid:
+def eq_filter(gains, enabled=True):
+    if not enabled or all(abs(g) < 0.05 for g in gains):
+        return ""
+    parts = [f"equalizer=f={f}:width_type=o:width=1:g={g:.1f}" for f, g in zip(EQ_FREQS, gains) if abs(g) >= 0.05]
+    pre = -max(0.0, max(gains)) * 0.6  # head-room so boosts don't clip
+    if pre < -0.05:
+        parts.insert(0, f"volume={pre:.1f}dB")
+    return "@eq:lavfi=[" + ",".join(parts) + "]"
+
+
+# ---------------------------------------------------------------- data helpers
+def pick_thumb(thumbs, want=120):
+    if isinstance(thumbs, dict):
+        thumbs = thumbs.get("thumbnails") or []
+    if not thumbs:
+        return None
+    for t in thumbs:
+        if (t.get("width") or 0) >= want:
+            return t.get("url")
+    return thumbs[-1].get("url")
+
+
+def track_from(item, thumb=None):
+    if not item or not item.get("videoId"):
         return None
     artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []) if a.get("name"))
     return {
-        "id": vid,
+        "kind": "song",
+        "id": item["videoId"],
         "title": item.get("title") or "Unknown",
         "artist": artists or item.get("author") or "",
         "dur": item.get("duration") or item.get("length") or "",
+        "thumb": pick_thumb(item.get("thumbnails") or item.get("thumbnail")) or thumb,
     }
 
 
-# --------------------------------------------------------------------------- GUI
+def item_from_search(r, flt):
+    if flt in ("songs", "videos"):
+        return track_from(r)
+    if flt.endswith("playlists"):
+        pid = r.get("browseId") or r.get("playlistId")
+        if not pid:
+            return None
+        if pid.startswith("VL"):
+            pid = pid[2:]
+        author = r.get("author")
+        if isinstance(author, list):
+            author = ", ".join(a.get("name", "") for a in author if isinstance(a, dict))
+        count = r.get("itemCount")
+        return {"kind": "playlist", "id": pid, "title": r.get("title") or "Playlist",
+                "artist": author or "", "dur": f"{count} songs" if count else "Playlist",
+                "thumb": pick_thumb(r.get("thumbnails"), 200)}
+    if flt == "albums":
+        if not r.get("browseId"):
+            return None
+        artists = ", ".join(a.get("name", "") for a in (r.get("artists") or []) if a.get("name"))
+        return {"kind": "album", "id": r["browseId"], "title": r.get("title") or "Album",
+                "artist": artists, "dur": str(r.get("year") or r.get("type") or "Album"),
+                "thumb": pick_thumb(r.get("thumbnails"), 200)}
+    return None
+
+
+def parse_link(text):
+    """Returns (kind, id) for YouTube / YouTube Music links, else None."""
+    text = (text or "").strip()
+    if not text or " " in text:
+        return None
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        u = urllib.parse.urlparse(text)
+    except ValueError:
+        return None
+    host = u.netloc.lower().split(":")[0]
+    q = urllib.parse.parse_qs(u.query)
+    path = u.path
+    if host.endswith("youtu.be"):
+        vid = path.strip("/").split("/")[0]
+        return ("song", vid) if vid else None
+    if not host.endswith("youtube.com"):
+        return None
+    parts = path.split("/")
+    if path.startswith("/browse/") and len(parts) > 2:
+        bid = parts[2]
+        if bid.startswith("MPREb"):
+            return ("album", bid)
+        if bid.startswith("VL"):
+            return ("playlist", bid[2:])
+        return None
+    if path.startswith("/shorts/") and len(parts) > 2:
+        return ("song", parts[2])
+    lst = (q.get("list") or [None])[0]
+    vid = (q.get("v") or [None])[0]
+    if lst and (path.startswith("/playlist") or not lst.startswith("RD") or not vid):
+        return ("playlist", lst)
+    if vid:
+        return ("song", vid)
+    return None
+
+
+def link_for(item):
+    if item["kind"] == "song":
+        return f"https://music.youtube.com/watch?v={item['id']}"
+    if item["kind"] == "album":
+        return f"https://music.youtube.com/browse/{item['id']}"
+    return f"https://music.youtube.com/playlist?list={item['id']}"
+
+
+# ---------------------------------------------------------------- list widget
+class ItemList(ctk.CTkFrame):
+    """A fast, styled track/playlist list (ttk.Treeview inside a rounded card)."""
+
+    def __init__(self, master, app, on_activate, menu=None, on_delete=None, extra_heading=""):
+        super().__init__(master, fg_color=CARD, corner_radius=14)
+        self.app, self.on_activate, self.menu, self.on_delete = app, on_activate, menu, on_delete
+        self.items = []
+        t = self.tree = ttk.Treeview(self, columns=("n", "title", "artist", "extra"), show="headings",
+                                     selectmode="browse", style="YT.Treeview")
+        for col, txt, w, stretch, anchor in (("n", "#", 46, False, "center"), ("title", "TITLE", 330, True, "w"),
+                                             ("artist", "ARTIST", 220, True, "w"),
+                                             ("extra", extra_heading, 96, False, "e")):
+            t.heading(col, text=txt, anchor=anchor)
+            t.column(col, width=w, minwidth=40, stretch=stretch, anchor=anchor)
+        t.tag_configure("cur", foreground=ACCENT)
+        t.tag_configure("msg", foreground=DIM)
+        sb = ctk.CTkScrollbar(self, command=t.yview, fg_color="transparent", button_color=CARD2,
+                              button_hover_color=HOVER, width=12)
+        t.configure(yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=10)
+        sb.pack(side="right", fill="y", padx=4, pady=10)
+        t.bind("<Double-1>", self._activate)
+        t.bind("<Return>", self._activate)
+        t.bind("<Delete>", self._delete)
+        for seq in (("<Button-2>", "<Button-3>") if IS_MAC else ("<Button-3>",)):
+            t.bind(seq, self._popup)
+
+    def set(self, items, cur=-1):
+        self.items = list(items)
+        t = self.tree
+        t.delete(*t.get_children())
+        for i, it in enumerate(self.items):
+            t.insert("", "end", iid=str(i), tags=("cur",) if i == cur else (),
+                     values=("▶" if i == cur else i + 1, it.get("title", ""), it.get("artist", ""), it.get("dur", "")))
+        if 0 <= cur < len(self.items):
+            t.see(str(cur))
+
+    def message(self, text):
+        self.items = []
+        self.tree.delete(*self.tree.get_children())
+        self.tree.insert("", "end", values=("", text, "", ""), tags=("msg",))
+
+    def selected(self):
+        s = self.tree.selection()
+        if not s or not s[0].isdigit():
+            return None
+        i = int(s[0])
+        return i if i < len(self.items) else None
+
+    def _activate(self, e=None):
+        i = self.selected()
+        if i is not None:
+            self.on_activate(i, self.items[i])
+        return "break"
+
+    def _delete(self, e=None):
+        i = self.selected()
+        if i is not None and self.on_delete:
+            self.on_delete(i)
+
+    def _popup(self, e):
+        row = self.tree.identify_row(e.y)
+        if not row or not row.isdigit() or not self.menu:
+            return
+        self.tree.selection_set(row)
+        i = int(row)
+        m = tk.Menu(self, tearoff=0, bg=CARD2, fg=FG, activebackground=ACCENT, activeforeground="white",
+                    bd=0, relief="flat", font=(FONT, 10))
+        for label, fn in self.menu(i, self.items[i]):
+            if label == "-":
+                m.add_separator()
+            else:
+                m.add_command(label="  " + label + "  ", command=fn)
+        m.tk_popup(e.x_root, e.y_root)
+
+
+# ---------------------------------------------------------------- the app
 class App:
-    def __init__(self, root):
+    def __init__(self, root, settings):
         self.root = root
+        self.s = settings
         self.ui = queue.Queue()
         self._yt = None
         self._yt_lock = threading.Lock()
-        self.results, self.queue = [], []
-        self.index = -1
-        self.dragging = False
-        self.mini = False
+        self.queue, self.index = [], -1
+        self.pos = self.dur = 0
+        self.seek_hold = 0.0
+        self._seek_job = self._save_job = self._eq_job = None
         self.radio_loading = False
-        self.dur = 0
+        self.pending_next = False
+        self.mini = False
+        self.muted = False
+        self.page = None
+        self.prev_page = "search"
+        self.coll = None
+        self._search_token = None
+        self._img_cache = {}
+        self.tray = None
+        self.ic = {}
+        self.engine = None
 
-        self.autoplay = tk.BooleanVar(value=True)
-        self.shuffle = tk.BooleanVar(value=False)
-        self.on_top = tk.BooleanVar(value=False)
-        self.filter = tk.StringVar(value="Songs")
-
-        self._style()
+        self._setup_window()
         self._build()
         self._keys()
-
         try:
             self.engine = Engine(MPV(), self.ui)
         except RuntimeError as e:
             log(f"mpv start failed: {e}")
-            messagebox.showerror("YTM Lite", f"{e}\n\nLog file: {LOG_FILE}")
+            from tkinter import messagebox
+            messagebox.showerror(APP, f"{e}\n\nLog file: {LOG_FILE}")
             root.destroy()
             raise SystemExit(1)
         self.engine.start()
-        root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.engine.send("volume", self.s["volume"])
+        self.apply_eq()
+        self._start_tray()
+        self.show("search")
         self.root.after(100, self._pump)
 
-    # ---------- look
-    def _style(self):
-        r = self.root
-        r.title("YTM Lite")
-        r.geometry("640x520")
-        r.minsize(320, 120)
-        r.configure(bg=BG)
-        s = ttk.Style(r)
-        s.theme_use("clam")
-        s.configure(".", background=BG, foreground=FG, fieldbackground=BG2, bordercolor=BG2,
-                    lightcolor=BG2, darkcolor=BG2, troughcolor=BG2, focuscolor=ACCENT)
-        s.configure("TButton", background=BG2, foreground=FG, padding=(8, 4), borderwidth=0)
-        s.map("TButton", background=[("active", "#2e2e2e")])
-        s.configure("Accent.TButton", background=ACCENT, foreground="white")
-        s.map("Accent.TButton", background=[("active", "#ff6b63")])
-        s.configure("TEntry", foreground=FG, insertcolor=FG, padding=5)
-        s.configure("TCombobox", foreground=FG, arrowcolor=FG, padding=4)
-        s.map("TCombobox", fieldbackground=[("readonly", BG2)], foreground=[("readonly", FG)])
-        s.configure("TCheckbutton", background=BG, foreground=DIM)
-        s.map("TCheckbutton", background=[("active", BG)], foreground=[("active", FG)])
-        s.configure("Treeview", background=BG, fieldbackground=BG, foreground=FG, rowheight=26, borderwidth=0)
-        s.map("Treeview", background=[("selected", "#333333")], foreground=[("selected", FG)])
-        s.configure("Treeview.Heading", background=BG2, foreground=DIM, borderwidth=0)
-        s.configure("TNotebook", background=BG, borderwidth=0)
-        s.configure("TNotebook.Tab", background=BG2, foreground=DIM, padding=(12, 4))
-        s.map("TNotebook.Tab", background=[("selected", BG)], foreground=[("selected", FG)])
-        s.configure("Horizontal.TScale", background=ACCENT, troughcolor="#3a3a3a")
-        s.configure("Title.TLabel", font=("Segoe UI", 11, "bold"))
-        s.configure("Dim.TLabel", foreground=DIM)
-        r.option_add("*TCombobox*Listbox.background", BG2)
-        r.option_add("*TCombobox*Listbox.foreground", FG)
+    # ------------------------------------------------ settings / ytmusic
+    def save_settings(self, now=False):
+        if self._save_job:
+            self.root.after_cancel(self._save_job)
+            self._save_job = None
+        if not now:
+            self._save_job = self.root.after(800, lambda: self.save_settings(True))
+            return
+        try:
+            if not self.mini and self.root.state() == "normal":
+                self.s["geometry"] = self.root.geometry()
+            tmp = SETTINGS_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.s, f, indent=1)
+            os.replace(tmp, SETTINGS_FILE)
+        except Exception:
+            log("save settings failed\n" + traceback.format_exc())
 
-    def _build(self):
-        r = self.root
-        # search bar
-        self.top = ttk.Frame(r, padding=(8, 8, 8, 4))
-        self.top.pack(fill="x")
-        self.q = ttk.Entry(self.top)
-        self.q.pack(side="left", fill="x", expand=True)
-        self.q.bind("<Return>", lambda e: self.search())
-        ttk.Combobox(self.top, textvariable=self.filter, values=["Songs", "Videos"], width=7,
-                     state="readonly").pack(side="left", padx=4)
-        ttk.Button(self.top, text="Search", style="Accent.TButton", command=self.search).pack(side="left")
-
-        # results / queue
-        self.tabs = ttk.Notebook(r)
-        self.tabs.pack(fill="both", expand=True, padx=8)
-        self.res_tree = self._tree(self.tabs)
-        self.q_tree = self._tree(self.tabs)
-        self.tabs.add(self.res_tree.master, text="Results")
-        self.tabs.add(self.q_tree.master, text="Queue")
-        self.res_tree.bind("<Double-1>", lambda e: self._play_selected_result())
-        self.res_tree.bind("<Return>", lambda e: self._play_selected_result())
-        self.q_tree.bind("<Double-1>", lambda e: self._play_selected_queue())
-        self.q_tree.bind("<Return>", lambda e: self._play_selected_queue())
-        self.q_tree.bind("<Delete>", lambda e: self._remove_selected_queue())
-
-        menu = tk.Menu(r, tearoff=0, bg=BG2, fg=FG, activebackground=ACCENT, bd=0)
-        menu.add_command(label="Play (+ radio)", command=self._play_selected_result)
-        menu.add_command(label="Play next", command=lambda: self._enqueue_selected(next_=True))
-        menu.add_command(label="Add to queue", command=lambda: self._enqueue_selected())
-        self.res_menu = menu
-        for seq in ("<Button-3>", "<Button-2>"):
-            self.res_tree.bind(seq, self._popup)
-
-        # player bar
-        self.bar = ttk.Frame(r, padding=8)
-        self.bar.pack(fill="x", side="bottom")
-        self.now = ttk.Label(self.bar, text="Nothing playing", style="Title.TLabel", anchor="w")
-        self.now.pack(fill="x")
-        self.now_artist = ttk.Label(self.bar, text="Search for something above  (Ctrl+F)", style="Dim.TLabel",
-                                    anchor="w")
-        self.now_artist.pack(fill="x")
-
-        prog = ttk.Frame(self.bar)
-        prog.pack(fill="x", pady=(4, 2))
-        self.t_pos = ttk.Label(prog, text="0:00", style="Dim.TLabel", width=7)
-        self.t_pos.pack(side="left")
-        self.seek = ttk.Scale(prog, from_=0, to=1, orient="horizontal")
-        self.seek.pack(side="left", fill="x", expand=True)
-        self.seek.bind("<ButtonPress-1>", self._seek_press)
-        self.seek.bind("<ButtonRelease-1>", self._seek_release)
-        self.t_dur = ttk.Label(prog, text="0:00", style="Dim.TLabel", width=7, anchor="e")
-        self.t_dur.pack(side="left")
-
-        ctl = ttk.Frame(self.bar)
-        ctl.pack(fill="x")
-        ttk.Button(ctl, text="⏮", width=3, command=self.prev).pack(side="left")
-        self.play_btn = ttk.Button(ctl, text="▶", width=3, style="Accent.TButton", command=self.toggle)
-        self.play_btn.pack(side="left", padx=4)
-        ttk.Button(ctl, text="⏭", width=3, command=self.next).pack(side="left")
-        ttk.Checkbutton(ctl, text="Shuffle", variable=self.shuffle).pack(side="left", padx=(10, 0))
-        self.opt_auto = ttk.Checkbutton(ctl, text="Autoplay", variable=self.autoplay)
-        self.opt_auto.pack(side="left", padx=(6, 0))
-
-        ttk.Button(ctl, text="Mini", width=5, command=self.toggle_mini).pack(side="right")
-        ttk.Checkbutton(ctl, text="On top", variable=self.on_top,
-                        command=lambda: self.root.attributes("-topmost", self.on_top.get())).pack(side="right", padx=6)
-        self.vol = ttk.Scale(ctl, from_=0, to=100, orient="horizontal", length=90,
-                             command=lambda v: self.engine.send("volume", round(float(v))))
-        self.vol.set(70)
-        self.vol.pack(side="right", padx=(0, 6))
-        ttk.Label(ctl, text="🔊", style="Dim.TLabel").pack(side="right")
-
-    def _tree(self, parent):
-        frame = ttk.Frame(parent)
-        tree = ttk.Treeview(frame, columns=("title", "artist", "dur"), show="headings", selectmode="browse")
-        for col, txt, w, st in (("title", "Title", 260, True), ("artist", "Artist", 160, True), ("dur", "", 50, False)):
-            tree.heading(col, text=txt, anchor="w")
-            tree.column(col, width=w, stretch=st, anchor="w" if st else "e")
-        tree.tag_configure("cur", foreground=ACCENT)
-        sb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=sb.set)
-        tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        return tree
-
-    def _keys(self):
-        r = self.root
-
-        def not_typing(fn):
-            def h(e):
-                if isinstance(e.widget, (ttk.Entry, tk.Entry)):
-                    return
-                fn()
-                return "break"
-            return h
-
-        r.bind_all("<space>", not_typing(self.toggle))
-        r.bind_all("<Control-f>", lambda e: (self.mini and self.toggle_mini(), self.q.focus_set(), self.q.select_range(0, "end")))
-        r.bind_all("<Control-Right>", lambda e: self.next())
-        r.bind_all("<Control-Left>", lambda e: self.prev())
-        r.bind_all("<Control-m>", lambda e: self.toggle_mini())
-        r.bind_all("<Control-Up>", lambda e: self.vol.set(min(100, self.vol.get() + 5)))
-        r.bind_all("<Control-Down>", lambda e: self.vol.set(max(0, self.vol.get() - 5)))
-        self.q.focus_set()
-
-    # ---------- ytmusic (background threads)
-    @property
     def yt(self):
         with self._yt_lock:
             if self._yt is None:
-                self._yt = YTMusic()
+                if os.path.exists(AUTH_FILE):
+                    try:
+                        self._yt = YTMusic(AUTH_FILE)
+                    except Exception:
+                        log("auth load failed\n" + traceback.format_exc())
+                        self._yt = YTMusic()
+                else:
+                    self._yt = YTMusic()
             return self._yt
 
-    def _bg(self, fn, *a):
-        threading.Thread(target=fn, args=a, daemon=True).start()
+    @property
+    def authed(self):
+        return os.path.exists(AUTH_FILE)
 
-    def search(self):
-        text = self.q.get().strip()
-        if not text:
+    def task(self, work, done=None, fail=None):
+        def run():
+            try:
+                r = work()
+            except Exception as e:
+                log("task failed\n" + traceback.format_exc())
+                msg = str(e).splitlines()[0][:160] if str(e) else e.__class__.__name__
+                self.ui.put(("call", lambda: (fail or self.toast)(msg)))
+                return
+            if done:
+                self.ui.put(("call", lambda: done(r)))
+        threading.Thread(target=run, daemon=True).start()
+
+    # ------------------------------------------------ window & styles
+    def _setup_window(self):
+        r = self.root
+        r.title(APP)
+        r.configure(fg_color=BG)
+        r.geometry(self.s.get("geometry") or "1080x680")
+        r.minsize(820, 520)
+        r.protocol("WM_DELETE_WINDOW", self.on_close)
+        try:
+            if IS_WIN:
+                ico = os.path.join(DATA_DIR, "app.ico")
+                if not os.path.exists(ico):
+                    app_icon(256).save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
+                r.iconbitmap(ico)
+            else:
+                self._icon_photo = ImageTk.PhotoImage(app_icon(64))
+                r.iconphoto(True, self._icon_photo)
+        except Exception:
+            log("icon failed\n" + traceback.format_exc())
+
+        self.scale = max(1.0, r.winfo_fpixels("1i") / 96.0)
+        st = ttk.Style(r)
+        st.theme_use("clam")
+        st.layout("YT.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        st.configure("YT.Treeview", background=CARD, fieldbackground=CARD, foreground=FG, borderwidth=0,
+                     rowheight=int(34 * self.scale), font=(FONT, 10), relief="flat")
+        st.map("YT.Treeview", background=[("selected", HOVER)], foreground=[("selected", FG)])
+        st.configure("YT.Treeview.Heading", background=CARD, foreground=FAINT, borderwidth=0, relief="flat",
+                     font=(FONT, 8, "bold"), padding=(4, 6))
+        st.map("YT.Treeview.Heading", background=[("active", CARD)], foreground=[("active", DIM)])
+
+        self.f_title = ctk.CTkFont(family=FONT, size=26, weight="bold")
+        self.f_h2 = ctk.CTkFont(family=FONT, size=15, weight="bold")
+        self.f_body = ctk.CTkFont(family=FONT, size=13)
+        self.f_small = ctk.CTkFont(family=FONT, size=11)
+        self.f_bold = ctk.CTkFont(family=FONT, size=13, weight="bold")
+
+    def icon(self, name, color=DIM, size=20):
+        key = (name, color, size)
+        if key not in self.ic:
+            im = draw_icon(name, color, size)
+            self.ic[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
+        return self.ic[key]
+
+    def icon_btn(self, master, name, cmd, size=20, color=DIM, box=36):
+        return ctk.CTkButton(master, text="", image=self.icon(name, color, size), width=box, height=box,
+                             corner_radius=box // 2, fg_color="transparent", hover_color=HOVER, command=cmd)
+
+    def pill(self, master, text, cmd, primary=False, icon=None):
+        return ctk.CTkButton(master, text=text, command=cmd, height=36, corner_radius=18, font=self.f_bold,
+                             width=0, image=self.icon(icon, "white" if primary else FG, 16) if icon else None,
+                             fg_color=ACCENT if primary else CARD2, hover_color=ACCENT_H if primary else HOVER,
+                             text_color="white" if primary else FG)
+
+    def heading(self, master, text, sub=None):
+        f = ctk.CTkFrame(master, fg_color="transparent")
+        ctk.CTkLabel(f, text=text, font=self.f_title, text_color=FG, anchor="w").pack(anchor="w")
+        if sub:
+            ctk.CTkLabel(f, text=sub, font=self.f_body, text_color=DIM, anchor="w", justify="left").pack(anchor="w")
+        return f
+
+    def segmented(self, master, values, command):
+        return ctk.CTkSegmentedButton(
+            master, values=values, command=command, height=34, corner_radius=17, font=self.f_bold,
+            fg_color=CARD, unselected_color=CARD, unselected_hover_color=HOVER, selected_color=ACCENT,
+            selected_hover_color=ACCENT_H, text_color=FG)
+
+    # ------------------------------------------------ layout
+    def _build(self):
+        r = self.root
+        r.grid_columnconfigure(1, weight=1)
+        r.grid_rowconfigure(0, weight=1)
+
+        # sidebar
+        sb = self.sidebar = ctk.CTkFrame(r, fg_color=SIDEBAR, corner_radius=0, width=210)
+        sb.grid(row=0, column=0, sticky="nsw")
+        sb.pack_propagate(False)
+        logo = ctk.CTkFrame(sb, fg_color="transparent")
+        logo.pack(fill="x", padx=18, pady=(20, 22))
+        li = app_icon(64)
+        ctk.CTkLabel(logo, text="", image=ctk.CTkImage(li, li, size=(30, 30))).pack(side="left")
+        ctk.CTkLabel(logo, text="  YTM Lite", font=ctk.CTkFont(family=FONT, size=18, weight="bold"),
+                     text_color=FG).pack(side="left")
+        self.nav = {}
+        for key, label, ic in (("search", "Search", "search"), ("library", "Library", "library"),
+                               ("queue", "Queue", "queue"), ("eq", "Equalizer", "eq"),
+                               ("account", "Account", "account")):
+            b = ctk.CTkButton(sb, text="  " + label, anchor="w", height=40, corner_radius=10, font=self.f_bold,
+                              fg_color="transparent", hover_color=HOVER, text_color=DIM,
+                              image=self.icon(ic, DIM, 20), command=lambda k=key: self.show(k))
+            b.pack(fill="x", padx=10, pady=2)
+            self.nav[key] = (b, ic)
+        self.acct_badge = ctk.CTkLabel(sb, text="", font=self.f_small, text_color=FAINT, anchor="w")
+        self.acct_badge.pack(side="bottom", fill="x", padx=20, pady=16)
+
+        # main area
+        self.main = ctk.CTkFrame(r, fg_color=BG, corner_radius=0)
+        self.main.grid(row=0, column=1, sticky="nsew")
+        self.pages = {}
+        for name, builder in (("search", self._page_search), ("library", self._page_library),
+                              ("queue", self._page_queue), ("eq", self._page_eq),
+                              ("account", self._page_account), ("collection", self._page_collection)):
+            f = ctk.CTkFrame(self.main, fg_color="transparent")
+            builder(f)
+            self.pages[name] = f
+
+        self.toast_lbl = ctk.CTkLabel(self.main, text="", fg_color=CARD2, corner_radius=12, text_color=FG,
+                                      font=self.f_body, height=36)
+        self._toast_job = None
+
+        self._build_player()
+        self.refresh_account_badge()
+
+    def show(self, name):
+        if self.mini:
+            self.toggle_mini()
+        if self.page and self.page != "collection":
+            self.prev_page = self.page
+        for p in self.pages.values():
+            p.pack_forget()
+        self.pages[name].pack(fill="both", expand=True, padx=28, pady=(24, 12))
+        self.page = name
+        for key, (b, ic) in self.nav.items():
+            on = key == name
+            b.configure(fg_color=CARD2 if on else "transparent", text_color=FG if on else DIM,
+                        image=self.icon(ic, ACCENT if on else DIM, 20))
+        if name == "queue":
+            self.refresh_queue()
+        elif name == "library":
+            self.refresh_library()
+        elif name == "account":
+            self.refresh_account()
+
+    def toast(self, text, ms=3200):
+        self.toast_lbl.configure(text="   " + text + "   ")
+        self.toast_lbl.place(relx=0.5, rely=1.0, anchor="s", y=-14)
+        self.toast_lbl.lift()
+        if self._toast_job:
+            self.root.after_cancel(self._toast_job)
+        self._toast_job = self.root.after(ms, self.toast_lbl.place_forget)
+
+    # ------------------------------------------------ pages
+    def _page_search(self, f):
+        top = ctk.CTkFrame(f, fg_color="transparent")
+        top.pack(fill="x")
+        self.search_entry = ctk.CTkEntry(top, placeholder_text="Search songs, artists, playlists…  or paste a link",
+                                         height=44, corner_radius=22, border_width=0, fg_color=CARD2,
+                                         text_color=FG, placeholder_text_color=FAINT, font=self.f_body)
+        self.search_entry.pack(side="left", fill="x", expand=True)
+        self.search_entry.bind("<Return>", lambda e: self.do_search())
+        self.pill(top, "Search", self.do_search, primary=True, icon="search").pack(side="left", padx=(10, 0))
+        self.search_kind = self.segmented(f, ["Songs", "Videos", "Playlists", "Albums"], lambda v: self.do_search())
+        self.search_kind.set("Songs")
+        self.search_kind.pack(anchor="w", pady=(14, 12))
+        self.search_list = ItemList(f, self, self._activate_item, menu=self._item_menu, extra_heading="TIME")
+        self.search_list.pack(fill="both", expand=True)
+        self.search_list.message("Search for something to get started.  Tip: Ctrl+F jumps here.")
+
+    def _page_collection(self, f):
+        head = ctk.CTkFrame(f, fg_color="transparent")
+        head.pack(fill="x", pady=(0, 14))
+        self.icon_btn(head, "back", lambda: self.show(self.prev_page), size=18).pack(side="left", anchor="n")
+        self.coll_cover = ctk.CTkLabel(head, text="", width=150, height=150)
+        self.coll_cover.pack(side="left", padx=(6, 20))
+        info = ctk.CTkFrame(head, fg_color="transparent")
+        info.pack(side="left", fill="both", expand=True)
+        self.coll_kind = ctk.CTkLabel(info, text="PLAYLIST", font=self.f_small, text_color=ACCENT, anchor="w")
+        self.coll_kind.pack(anchor="w", pady=(14, 0))
+        self.coll_title = ctk.CTkLabel(info, text="", font=self.f_title, text_color=FG, anchor="w", justify="left")
+        self.coll_title.pack(anchor="w")
+        self.coll_sub = ctk.CTkLabel(info, text="", font=self.f_body, text_color=DIM, anchor="w")
+        self.coll_sub.pack(anchor="w")
+        btns = ctk.CTkFrame(info, fg_color="transparent")
+        btns.pack(anchor="w", pady=(12, 0))
+        self.pill(btns, "Play", lambda: self.play_collection(), primary=True, icon="play").pack(side="left")
+        self.pill(btns, "Shuffle", lambda: self.play_collection(shuffle=True), icon="shuffle").pack(side="left", padx=8)
+        self.coll_save = self.pill(btns, "Save", self.toggle_save_collection, icon="heart")
+        self.coll_save.pack(side="left")
+        self.pill(btns, "Copy link", lambda: self.coll and self.copy_link(self.coll["item"]),
+                  icon="link").pack(side="left", padx=8)
+        self.coll_list = ItemList(f, self, lambda i, it: self.play_collection(start=i), menu=self._item_menu,
+                                  extra_heading="TIME")
+        self.coll_list.pack(fill="both", expand=True)
+
+    def _page_library(self, f):
+        self.heading(f, "Library", "Your saved songs, playlists and albums.").pack(fill="x")
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", pady=(14, 0))
+        self.link_entry = ctk.CTkEntry(row, placeholder_text="Paste a YouTube / YouTube Music link (song, playlist or album) to save it",
+                                       height=42, corner_radius=21, border_width=0, fg_color=CARD2,
+                                       text_color=FG, placeholder_text_color=FAINT, font=self.f_body)
+        self.link_entry.pack(side="left", fill="x", expand=True)
+        self.link_entry.bind("<Return>", lambda e: self.add_link())
+        self.pill(row, "Save link", self.add_link, primary=True, icon="link").pack(side="left", padx=(10, 0))
+        self.lib_tab = self.segmented(f, ["Saved", "From your account"], lambda v: self.refresh_library())
+        self.lib_tab.set("Saved")
+        self.lib_tab.pack(anchor="w", pady=(14, 12))
+        self.lib_list = ItemList(f, self, self._activate_item, menu=self._item_menu, on_delete=self._lib_delete)
+        self.lib_list.pack(fill="both", expand=True)
+
+    def _page_queue(self, f):
+        top = ctk.CTkFrame(f, fg_color="transparent")
+        top.pack(fill="x")
+        self.heading(top, "Queue", "Double-click to jump, Delete to remove.").pack(side="left")
+        self.pill(top, "Clear", self.clear_queue).pack(side="right", anchor="s")
+        self.q_list = ItemList(f, self, lambda i, it: self.play_index(i), extra_heading="TIME",
+                               menu=lambda i, it: [("Play", lambda: self.play_index(i)),
+                                                   ("Remove from queue", lambda: self._queue_remove(i)),
+                                                   ("-", None),
+                                                   ("Save to library", lambda: self.save_item(it)),
+                                                   ("Copy link", lambda: self.copy_link(it))],
+                               on_delete=self._queue_remove)
+        self.q_list.pack(fill="both", expand=True, pady=(14, 0))
+
+    def _page_eq(self, f):
+        self.heading(f, "Equalizer", "Shape the sound. Changes apply instantly.").pack(fill="x")
+        card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
+        card.pack(fill="x", pady=(18, 0))
+        bar = ctk.CTkFrame(card, fg_color="transparent")
+        bar.pack(fill="x", padx=22, pady=(18, 6))
+        self.eq_switch = ctk.CTkSwitch(bar, text="Enabled", font=self.f_bold, text_color=FG, progress_color=ACCENT,
+                                       command=self._eq_toggle)
+        if self.s["eq_enabled"]:
+            self.eq_switch.select()
+        self.eq_switch.pack(side="left")
+        ctk.CTkLabel(bar, text="Preset", font=self.f_body, text_color=DIM).pack(side="left", padx=(28, 8))
+        self.eq_preset = ctk.CTkOptionMenu(bar, values=list(EQ_PRESETS) + ["Custom"], command=self.apply_preset,
+                                           fg_color=CARD2, button_color=CARD2, button_hover_color=HOVER,
+                                           dropdown_fg_color=CARD2, dropdown_hover_color=HOVER,
+                                           text_color=FG, dropdown_text_color=FG, font=self.f_body,
+                                           dropdown_font=self.f_body, corner_radius=10, width=160)
+        self.eq_preset.pack(side="left")
+        self.pill(bar, "Reset", lambda: self.apply_preset("Flat")).pack(side="right")
+
+        bands = ctk.CTkFrame(card, fg_color="transparent")
+        bands.pack(fill="x", padx=16, pady=(6, 18))
+        self.eq_sliders, self.eq_vals = [], []
+        for i, lab in enumerate(EQ_LABELS):
+            bands.grid_columnconfigure(i, weight=1)
+            v = ctk.CTkLabel(bands, text="", font=self.f_small, text_color=DIM)
+            v.grid(row=0, column=i, pady=(0, 4))
+            s = ctk.CTkSlider(bands, from_=-12, to=12, number_of_steps=48, orientation="vertical", height=210,
+                              width=18, progress_color=ACCENT, button_color=FG, button_hover_color="white",
+                              fg_color=CARD2, command=lambda val, i=i: self._eq_slider(i, val))
+            s.grid(row=1, column=i)
+            ctk.CTkLabel(bands, text=lab, font=self.f_small, text_color=FAINT).grid(row=2, column=i, pady=(6, 0))
+            self.eq_sliders.append(s)
+            self.eq_vals.append(v)
+        ctk.CTkLabel(f, text="Frequencies in Hz, values in dB. Head-room is added automatically so boosts don't distort.",
+                     font=self.f_small, text_color=FAINT).pack(anchor="w", pady=(10, 0))
+        self._eq_sync_ui()
+
+    def _page_account(self, f):
+        self.heading(f, "Account").pack(fill="x")
+        self.acct_card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
+        self.acct_card.pack(fill="x", pady=(16, 0))
+        self.acct_status = ctk.CTkLabel(self.acct_card, text="", font=self.f_h2, text_color=FG, anchor="w")
+        self.acct_status.pack(fill="x", padx=22, pady=(18, 4))
+        self.acct_connected = ctk.CTkFrame(self.acct_card, fg_color="transparent")
+        ctk.CTkLabel(self.acct_connected, text="Your playlists and Liked songs are in Library → From your account.",
+                     font=self.f_body, text_color=DIM, anchor="w").pack(anchor="w")
+        b = ctk.CTkFrame(self.acct_connected, fg_color="transparent")
+        b.pack(anchor="w", pady=(12, 0))
+        self.pill(b, "Open my library", self._open_account_library, primary=True, icon="library").pack(side="left")
+        self.pill(b, "Disconnect", self.disconnect_account).pack(side="left", padx=8)
+
+        self.acct_form = ctk.CTkFrame(self.acct_card, fg_color="transparent")
+        steps = ("See your own playlists and Liked songs:\n"
+                 "  1.  Open music.youtube.com in Chrome or Edge and make sure you're signed in.\n"
+                 "  2.  Press F12, open the Network tab, then click Library on the page.\n"
+                 "  3.  In the filter box type  browse  and click a request named browse?… (method POST).\n"
+                 "  4.  Right-click it → Copy → Copy request headers.\n"
+                 "  5.  Paste below and press Connect.   (Firefox: Headers tab → Raw → copy all.)\n"
+                 "The login is stored only on this PC, in your user folder, and is only sent to YouTube.")
+        ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=DIM, anchor="w",
+                     justify="left").pack(anchor="w")
+        self.acct_text = ctk.CTkTextbox(self.acct_form, height=110, fg_color=CARD2, text_color=FG, corner_radius=10,
+                                        font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11),
+                                        border_width=0)
+        self.acct_text.pack(fill="x", pady=(12, 10))
+        self.acct_btn = self.pill(self.acct_form, "Connect", self.connect_account, primary=True, icon="account")
+        self.acct_btn.pack(anchor="w")
+
+        card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
+        card.pack(fill="x", pady=(16, 0))
+        ctk.CTkLabel(card, text="App", font=self.f_h2, text_color=FG, anchor="w").pack(fill="x", padx=22, pady=(16, 8))
+        self.sw_tray = ctk.CTkSwitch(card, text="Closing the window keeps it playing in the system tray",
+                                     font=self.f_body, text_color=FG, progress_color=ACCENT,
+                                     command=lambda: self._set("close_to_tray", bool(self.sw_tray.get())))
+        self.sw_auto = ctk.CTkSwitch(card, text="Autoplay similar songs when the queue ends",
+                                     font=self.f_body, text_color=FG, progress_color=ACCENT,
+                                     command=lambda: self._set("autoplay", bool(self.sw_auto.get())))
+        for sw, key in ((self.sw_tray, "close_to_tray"), (self.sw_auto, "autoplay")):
+            if self.s[key]:
+                sw.select()
+            sw.pack(anchor="w", padx=22, pady=4)
+        ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=FAINT,
+                     anchor="w").pack(fill="x", padx=22, pady=(6, 16))
+
+    def _set(self, key, val):
+        self.s[key] = val
+        self.save_settings()
+
+    # ------------------------------------------------ player bar
+    def _build_player(self):
+        p = self.player = ctk.CTkFrame(self.root, fg_color=SIDEBAR, corner_radius=0, height=92)
+        p.grid(row=1, column=0, columnspan=2, sticky="ew")
+        p.grid_propagate(False)
+        p.grid_columnconfigure(0, weight=3, uniform="p")
+        p.grid_columnconfigure(1, weight=4, uniform="p")
+        p.grid_columnconfigure(2, weight=3, uniform="p")
+        p.grid_rowconfigure(0, weight=1)
+
+        left = ctk.CTkFrame(p, fg_color="transparent")
+        left.grid(row=0, column=0, sticky="w", padx=16)
+        self._ph = placeholder_cover(112)
+        self.cover = ctk.CTkLabel(left, text="", image=ctk.CTkImage(self._ph, self._ph, size=(56, 56)))
+        self.cover.pack(side="left")
+        tx = ctk.CTkFrame(left, fg_color="transparent")
+        tx.pack(side="left", padx=12)
+        self.now_title = ctk.CTkLabel(tx, text="Nothing playing", font=self.f_bold, text_color=FG, anchor="w", height=20)
+        self.now_title.pack(anchor="w")
+        self.now_artist = ctk.CTkLabel(tx, text="Pick a song to start", font=self.f_small, text_color=DIM,
+                                       anchor="w", height=18)
+        self.now_artist.pack(anchor="w")
+
+        mid = ctk.CTkFrame(p, fg_color="transparent")
+        mid.grid(row=0, column=1, sticky="ew")
+        ctl = ctk.CTkFrame(mid, fg_color="transparent")
+        ctl.pack()
+        self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=18)
+        self.btn_shuffle.pack(side="left", padx=4)
+        self.icon_btn(ctl, "prev", self.prev, size=20, color=FG).pack(side="left", padx=4)
+        self.btn_play = ctk.CTkButton(ctl, text="", image=self.icon("play", "#111111", 20), width=42, height=42,
+                                      corner_radius=21, fg_color=FG, hover_color="#d9d9de", command=self.toggle)
+        self.btn_play.pack(side="left", padx=8)
+        self.icon_btn(ctl, "next", self.next, size=20, color=FG).pack(side="left", padx=4)
+        self.btn_repeat = self.icon_btn(ctl, "repeat", self.cycle_repeat, size=18)
+        self.btn_repeat.pack(side="left", padx=4)
+        prog = ctk.CTkFrame(mid, fg_color="transparent")
+        prog.pack(fill="x", pady=(4, 0))
+        self.t_pos = ctk.CTkLabel(prog, text="0:00", font=self.f_small, text_color=DIM, width=44, anchor="e")
+        self.t_pos.pack(side="left")
+        self.seek = ctk.CTkSlider(prog, from_=0, to=1, height=14, progress_color=FG, fg_color=CARD2,
+                                  button_color=FG, button_hover_color="white", command=self._seek_changed)
+        self.seek.set(0)
+        self.seek.pack(side="left", fill="x", expand=True, padx=8)
+        self.t_dur = ctk.CTkLabel(prog, text="0:00", font=self.f_small, text_color=DIM, width=44, anchor="w")
+        self.t_dur.pack(side="left")
+
+        right = self.right = ctk.CTkFrame(p, fg_color="transparent")
+        right.grid(row=0, column=2, sticky="e", padx=16)
+        self.icon_btn(right, "eq", lambda: self.show("eq"), size=18).pack(side="left")
+        self.icon_btn(right, "queue", lambda: self.show("queue"), size=18).pack(side="left")
+        self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=18)
+        self.btn_mute.pack(side="left", padx=(6, 0))
+        self.vol = ctk.CTkSlider(right, from_=0, to=100, width=110, height=14, progress_color=FG, fg_color=CARD2,
+                                 button_color=FG, button_hover_color="white", command=self._vol_changed)
+        self.vol.set(self.s["volume"])
+        self.vol.pack(side="left", padx=(0, 6))
+        self.icon_btn(right, "mini", self.toggle_mini, size=18).pack(side="left")
+        self._sync_mode_buttons()
+
+    # ------------------------------------------------ keys
+    def _keys(self):
+        r = self.root
+
+        def typing(e):
+            return isinstance(e.widget, (tk.Entry, tk.Text))
+
+        def space(e):
+            if typing(e):
+                return None
+            self.toggle()
+            return "break"
+
+        r.bind_all("<space>", space)
+        r.bind_all("<Control-f>", lambda e: self._focus_search())
+        r.bind_all("<Control-l>", lambda e: (self.show("library"), self.link_entry.focus_set()))
+        r.bind_all("<Control-Right>", lambda e: None if typing(e) else self.next())
+        r.bind_all("<Control-Left>", lambda e: None if typing(e) else self.prev())
+        r.bind_all("<Control-Up>", lambda e: self._vol_step(5))
+        r.bind_all("<Control-Down>", lambda e: self._vol_step(-5))
+        r.bind_all("<Control-m>", lambda e: self.toggle_mini())
+
+    def _focus_search(self):
+        self.show("search")
+        self.search_entry.focus_set()
+        self.search_entry.select_range(0, "end")
+
+    # ------------------------------------------------ search / items
+    def do_search(self):
+        q = self.search_entry.get().strip()
+        if not q:
             return
-        self.tabs.select(0)
-        self.res_tree.delete(*self.res_tree.get_children())
-        self.res_tree.insert("", "end", values=("Searching…", "", ""))
-        self._bg(self._search_worker, text, self.filter.get().lower())
+        link = parse_link(q)
+        if link:
+            self.open_link(*link)
+            return
+        flt = {"Songs": "songs", "Videos": "videos", "Playlists": "community_playlists",
+               "Albums": "albums"}[self.search_kind.get()]
+        self.search_list.tree.heading("extra", text="TIME" if flt in ("songs", "videos") else "")
+        self.search_list.message("Searching…")
+        token = self._search_token = object()
 
-    def _search_worker(self, text, flt):
-        try:
-            raw = self.yt.search(text, filter=flt, limit=30)
-            self.ui.put(("results", [t for t in map(track_from, raw) if t]))
-        except Exception as e:
-            self.ui.put(("error", f"Search failed: {e}"))
+        def work():
+            return [x for x in (item_from_search(r, flt) for r in self.yt().search(q, filter=flt, limit=40)) if x]
 
-    def _radio_worker(self, video_id):
+        def done(items):
+            if self._search_token is not token:
+                return
+            if items:
+                self.search_list.set(items)
+            else:
+                self.search_list.message("No results.")
+
+        self.task(work, done, fail=lambda m: self.search_list.message(f"Search failed: {m}"))
+
+    def _activate_item(self, i, item):
+        if item["kind"] == "song":
+            self.play_now(item)
+        else:
+            self.open_collection(item)
+
+    def _item_menu(self, i, item):
+        save = (("Remove from library", lambda: self.unsave_item(item)) if self.is_saved(item)
+                else ("Save to library", lambda: self.save_item(item)))
+        if item["kind"] == "song":
+            return [("Play", lambda: self.play_now(item)), ("Play next", lambda: self.enqueue(item, nxt=True)),
+                    ("Add to queue", lambda: self.enqueue(item)), ("-", None), save,
+                    ("Copy link", lambda: self.copy_link(item))]
+        return [("Open", lambda: self.open_collection(item)),
+                ("Play", lambda: self.play_item_collection(item)),
+                ("Shuffle play", lambda: self.play_item_collection(item, shuffle=True)), ("-", None), save,
+                ("Copy link", lambda: self.copy_link(item))]
+
+    def copy_link(self, item):
+        if not item:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(link_for(item))
+        self.toast("Link copied")
+
+    # ------------------------------------------------ collections (playlists / albums)
+    def fetch_collection(self, kind, cid):
+        yt = self.yt()
+        if kind == "album":
+            a = yt.get_album(cid)
+            thumb = pick_thumb(a.get("thumbnails"), 300)
+            tracks = [t for t in (track_from(x, thumb) for x in a.get("tracks", [])) if t]
+            artists = ", ".join(x.get("name", "") for x in (a.get("artists") or []))
+            sub = " · ".join(x for x in (artists, str(a.get("year") or ""), f"{len(tracks)} songs") if x)
+            return {"kind": "album", "id": cid, "title": a.get("title") or "Album", "artist": artists,
+                    "dur": str(a.get("year") or "Album"), "thumb": thumb, "sub": sub, "tracks": tracks}
+        if cid.startswith("RD"):  # auto-generated mixes are not real playlists
+            wp = yt.get_watch_playlist(playlistId=cid, limit=100)
+            tracks = [t for t in (track_from(x) for x in wp.get("tracks", [])) if t]
+            thumb = tracks[0]["thumb"] if tracks else None
+            return {"kind": "playlist", "id": cid, "title": "Mix", "artist": "YouTube Music",
+                    "dur": f"{len(tracks)} songs", "thumb": thumb, "sub": f"Mix · {len(tracks)} songs",
+                    "tracks": tracks}
+        p = yt.get_playlist(cid, limit=1000)
+        thumb = pick_thumb(p.get("thumbnails"), 300)
+        tracks = [t for t in (track_from(x, thumb) for x in p.get("tracks", [])) if t]
+        author = p.get("author")
+        author = author.get("name") if isinstance(author, dict) else (author or "")
+        title = "Liked songs" if cid == "LM" else (p.get("title") or "Playlist")
+        sub = " · ".join(x for x in (author, f"{p.get('trackCount') or len(tracks)} songs",
+                                     p.get("duration") or "") if x)
+        return {"kind": "playlist", "id": cid, "title": title, "artist": author,
+                "dur": f"{len(tracks)} songs", "thumb": thumb, "sub": sub, "tracks": tracks}
+
+    def open_collection(self, item):
+        self.coll = {"item": dict(item), "tracks": []}
+        self.coll_kind.configure(text=item["kind"].upper())
+        self.coll_title.configure(text=short(item.get("title"), 48))
+        self.coll_sub.configure(text=item.get("artist") or "")
+        self._set_cover(self.coll_cover, item.get("thumb"), 150)
+        self._sync_save_btn()
+        self.coll_list.message("Loading…")
+        self.show("collection")
+        target = self.coll
+
+        def done(data):
+            if self.coll is not target:
+                return
+            target["tracks"] = data["tracks"]
+            target["item"].update({k: data[k] for k in ("title", "artist", "dur", "thumb") if data.get(k)})
+            self.coll_title.configure(text=short(data["title"], 48))
+            self.coll_sub.configure(text=data.get("sub", ""))
+            if data.get("thumb") and data["thumb"] != item.get("thumb"):
+                self._set_cover(self.coll_cover, data["thumb"], 150)
+            self.update_saved(target["item"])
+            if data["tracks"]:
+                self.coll_list.set(data["tracks"])
+            else:
+                self.coll_list.message("This is empty or unavailable.")
+
+        self.task(lambda: self.fetch_collection(item["kind"], item["id"]), done,
+                  fail=lambda m: self.coll_list.message(f"Couldn't load: {m}"))
+
+    def play_collection(self, start=0, shuffle=False):
+        if not self.coll or not self.coll["tracks"]:
+            return
+        tracks = [dict(t) for t in self.coll["tracks"]]
+        if shuffle:
+            random.shuffle(tracks)
+            start = 0
+        self.queue = tracks
+        self.play_index(start)
+
+    def play_item_collection(self, item, shuffle=False):
+        self.toast("Loading " + short(item.get("title"), 40) + "…")
+
+        def done(data):
+            tracks = data["tracks"]
+            if not tracks:
+                self.toast("Nothing playable in there")
+                return
+            if shuffle:
+                random.shuffle(tracks)
+            self.queue = tracks
+            self.play_index(0)
+
+        self.task(lambda: self.fetch_collection(item["kind"], item["id"]), done)
+
+    # ------------------------------------------------ library
+    def is_saved(self, item):
+        return any(x["kind"] == item["kind"] and x["id"] == item["id"] for x in self.s["saved"])
+
+    def save_item(self, item):
+        if self.is_saved(item):
+            self.toast("Already in your library")
+            return
+        self.s["saved"].insert(0, {k: item.get(k) for k in ("kind", "id", "title", "artist", "dur", "thumb")})
+        self.save_settings()
+        self.toast(f"Saved “{short(item.get('title'), 40)}” to Library")
+        self._sync_save_btn()
+        if self.page == "library":
+            self.refresh_library()
+
+    def update_saved(self, item):
+        for x in self.s["saved"]:
+            if x["kind"] == item["kind"] and x["id"] == item["id"]:
+                for k in ("title", "artist", "dur", "thumb"):
+                    if item.get(k):
+                        x[k] = item[k]
+                self.save_settings()
+
+    def unsave_item(self, item):
+        self.s["saved"] = [x for x in self.s["saved"] if not (x["kind"] == item["kind"] and x["id"] == item["id"])]
+        self.save_settings()
+        self.toast("Removed from library")
+        self._sync_save_btn()
+        if self.page == "library":
+            self.refresh_library()
+
+    def _lib_delete(self, i):
+        if self.lib_tab.get() == "Saved" and i < len(self.lib_list.items):
+            self.unsave_item(self.lib_list.items[i])
+
+    def toggle_save_collection(self):
+        if not self.coll:
+            return
+        it = self.coll["item"]
+        if self.is_saved(it):
+            self.unsave_item(it)
+        else:
+            self.save_item(it)
+
+    def _sync_save_btn(self):
+        if not self.coll:
+            return
+        saved = self.is_saved(self.coll["item"])
+        self.coll_save.configure(text="Saved" if saved else "Save",
+                                 image=self.icon("heart", ACCENT if saved else FG, 16))
+
+    def refresh_library(self):
+        lst = self.lib_list
+        if self.lib_tab.get() == "Saved":
+            if self.s["saved"]:
+                lst.set([dict(x, dur=x.get("dur") or x["kind"].title()) for x in self.s["saved"]])
+            else:
+                lst.message("Nothing saved yet. Right-click anything → Save to library, or paste a link above.")
+            return
+        if not self.authed:
+            lst.message("Connect your YouTube Music account on the Account page to see your playlists here.")
+            return
+        lst.message("Loading your playlists…")
+
+        def author_of(p):
+            a = p.get("author")
+            if isinstance(a, list):
+                return ", ".join(x.get("name", "") for x in a if isinstance(x, dict))
+            return a or ""
+
+        def work():
+            items = [{"kind": "playlist", "id": "LM", "title": "Liked songs", "artist": "Auto playlist",
+                      "dur": "Playlist", "thumb": None}]
+            for p in self.yt().get_library_playlists(limit=200):
+                pid = p.get("playlistId")
+                if not pid or pid == "LM":
+                    continue
+                cnt = p.get("count")
+                items.append({"kind": "playlist", "id": pid, "title": p.get("title") or "Playlist",
+                              "artist": author_of(p), "dur": f"{cnt} songs" if cnt else "Playlist",
+                              "thumb": pick_thumb(p.get("thumbnails"), 200)})
+            return items
+
+        def done(items):
+            if self.lib_tab.get() != "Saved":
+                lst.set(items)
+
+        self.task(work, done, fail=lambda m: lst.message(f"Couldn't load your library: {m}"))
+
+    def add_link(self):
+        link = parse_link(self.link_entry.get())
+        if not link:
+            self.toast("That doesn't look like a YouTube or YouTube Music link")
+            return
+        kind, lid = link
+        self.toast("Adding…")
+
+        def work():
+            if kind == "song":
+                return self.fetch_song(lid)
+            data = self.fetch_collection(kind, lid)
+            return {k: data[k] for k in ("kind", "id", "title", "artist", "dur", "thumb")}
+
+        def done(item):
+            self.link_entry.delete(0, "end")
+            self.lib_tab.set("Saved")
+            self.save_item(item)
+            self.refresh_library()
+
+        self.task(work, done, fail=lambda m: self.toast(f"Couldn't add that link: {m}"))
+
+    def fetch_song(self, vid):
+        d = self.yt().get_song(vid).get("videoDetails") or {}
+        secs = int(d.get("lengthSeconds") or 0)
+        return {"kind": "song", "id": vid, "title": d.get("title") or vid, "artist": d.get("author") or "",
+                "dur": fmt_time(secs) if secs else "", "thumb": pick_thumb(d.get("thumbnail"), 120)}
+
+    def open_link(self, kind, lid):
+        if kind == "song":
+            self.toast("Loading song…")
+            self.task(lambda: self.fetch_song(lid), self.play_now)
+        else:
+            self.open_collection({"kind": kind, "id": lid, "title": "Loading…", "artist": "", "thumb": None})
+
+    # ------------------------------------------------ account
+    def refresh_account_badge(self):
+        self.acct_badge.configure(text="●  Account connected" if self.authed else "○  Not signed in",
+                                  text_color=DIM if self.authed else FAINT)
+
+    def refresh_account(self):
+        self.acct_connected.pack_forget()
+        self.acct_form.pack_forget()
+        if self.authed:
+            self.acct_status.configure(text="✓  Connected to YouTube Music")
+            self.acct_connected.pack(fill="x", padx=22, pady=(0, 18))
+        else:
+            self.acct_status.configure(text="Connect your YouTube Music account")
+            self.acct_form.pack(fill="x", padx=22, pady=(0, 18))
+        self.refresh_account_badge()
+
+    def connect_account(self):
+        raw = self.acct_text.get("1.0", "end").strip()
+        if "cookie" not in raw.lower():
+            self.toast("That doesn't include a cookie header. Follow the steps and copy the request headers.", 5000)
+            return
+        self.acct_btn.configure(state="disabled", text="Connecting…")
+        tmp = AUTH_FILE + ".new"
+
+        def work():
+            ytmusicapi.setup(filepath=tmp, headers_raw=raw)
+            YTMusic(tmp).get_library_playlists(limit=1)  # proves the login works
+            os.replace(tmp, AUTH_FILE)
+            return True
+
+        def done(_):
+            with self._yt_lock:
+                self._yt = None
+            self.acct_text.delete("1.0", "end")
+            self.acct_btn.configure(state="normal", text="Connect")
+            self.refresh_account()
+            self.toast("Connected! Your playlists are in Library → From your account.", 4500)
+
+        def fail(m):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            self.acct_btn.configure(state="normal", text="Connect")
+            self.toast(f"Couldn't connect: {m}", 6000)
+
+        self.task(work, done, fail)
+
+    def disconnect_account(self):
         try:
-            wp = self.yt.get_watch_playlist(videoId=video_id, radio=True, limit=25)
-            tracks = [t for t in map(track_from, wp.get("tracks", [])) if t]
-            self.ui.put(("radio", (video_id, tracks)))
-        except Exception as e:
-            self.ui.put(("radio", (video_id, [])))
-            self.ui.put(("error", f"Could not load radio: {e}"))
+            os.remove(AUTH_FILE)
+        except OSError:
+            pass
+        with self._yt_lock:
+            self._yt = None
+        self.refresh_account()
+        self.toast("Disconnected")
+
+    def _open_account_library(self):
+        self.lib_tab.set("From your account")
+        self.show("library")
+
+    # ------------------------------------------------ equalizer
+    def _eq_sync_ui(self):
+        for s, v, g in zip(self.eq_sliders, self.eq_vals, self.s["eq_gains"]):
+            s.set(g)
+            v.configure(text=f"{g:+.1f}" if abs(g) >= 0.05 else "0")
+        self.eq_preset.set(self.s.get("eq_preset", "Flat"))
+
+    def _eq_slider(self, i, val):
+        g = self.s["eq_gains"][i] = round(float(val), 1)
+        self.eq_vals[i].configure(text=f"{g:+.1f}" if abs(g) >= 0.05 else "0")
+        self.s["eq_preset"] = "Custom"
+        self.eq_preset.set("Custom")
+        if not self.s["eq_enabled"]:
+            self.s["eq_enabled"] = True
+            self.eq_switch.select()
+        if self._eq_job:
+            self.root.after_cancel(self._eq_job)
+        self._eq_job = self.root.after(180, self.apply_eq)
+
+    def _eq_toggle(self):
+        self.s["eq_enabled"] = bool(self.eq_switch.get())
+        self.apply_eq()
+
+    def apply_preset(self, name):
+        if name == "Custom":
+            return
+        self.s["eq_gains"] = [float(x) for x in EQ_PRESETS[name]]
+        self.s["eq_preset"] = name
+        if name != "Flat" and not self.s["eq_enabled"]:
+            self.s["eq_enabled"] = True
+            self.eq_switch.select()
+        self._eq_sync_ui()
+        self.apply_eq()
+
+    def apply_eq(self):
+        self._eq_job = None
+        if self.engine:
+            self.engine.send("af", eq_filter(self.s["eq_gains"], self.s["eq_enabled"]))
+        self.save_settings()
+
+    # ------------------------------------------------ queue & playback
+    def refresh_queue(self):
+        if self.queue:
+            self.q_list.set(self.queue, self.index)
+        else:
+            self.q_list.message("The queue is empty.")
+
+    def _queue_remove(self, i):
+        if not (0 <= i < len(self.queue)) or i == self.index:
+            return
+        del self.queue[i]
+        if i < self.index:
+            self.index -= 1
+        self.refresh_queue()
+
+    def clear_queue(self):
+        if 0 <= self.index < len(self.queue):
+            self.queue = [self.queue[self.index]]
+            self.index = 0
+        else:
+            self.queue, self.index = [], -1
+        self.refresh_queue()
+
+    def play_now(self, item):
+        self.queue = [dict(item)]
+        self.play_index(0)
+
+    def enqueue(self, item, nxt=False):
+        if nxt and self.index >= 0:
+            self.queue.insert(self.index + 1, dict(item))
+        else:
+            self.queue.append(dict(item))
+        self.toast("Playing next" if nxt else "Added to queue")
+        if self.index < 0:
+            self.play_index(len(self.queue) - 1)
+        elif self.page == "queue":
+            self.refresh_queue()
+
+    def play_index(self, i):
+        if not (0 <= i < len(self.queue)):
+            return
+        self.index = i
+        t = self.queue[i]
+        self.engine.send("load", f"https://music.youtube.com/watch?v={t['id']}")
+        self.now_title.configure(text=short(t["title"], 38))
+        self.now_artist.configure(text=short(t.get("artist") or " ", 44))
+        self.root.title(f"{t['title']} · {APP}")
+        if self.tray:
+            try:
+                self.tray.title = short(f"{t['title']} – {t.get('artist', '')}", 120)
+            except Exception:
+                pass
+        self.pos, self.dur = 0, 0
+        self.t_pos.configure(text="0:00")
+        self.t_dur.configure(text=t.get("dur") or "0:00")
+        self.seek.set(0)
+        self._set_cover(self.cover, t.get("thumb"), 56)
+        if self.page == "queue":
+            self.refresh_queue()
+        if self.s["autoplay"] and len(self.queue) - i <= 2:
+            self._fetch_radio()
 
     def _fetch_radio(self):
         if not (0 <= self.index < len(self.queue)):
@@ -489,95 +1484,49 @@ class App:
         if self.radio_loading == vid:
             return
         self.radio_loading = vid
-        self._bg(self._radio_worker, vid)
 
-    # ---------- queue / playback
-    def _fill(self, tree, tracks, cur=-1):
-        tree.delete(*tree.get_children())
-        for i, t in enumerate(tracks):
-            tree.insert("", "end", iid=str(i), values=(t["title"], t["artist"], t["dur"]),
-                        tags=("cur",) if i == cur else ())
+        def work():
+            wp = self.yt().get_watch_playlist(videoId=vid, radio=True, limit=25)
+            return [t for t in (track_from(x) for x in wp.get("tracks", [])) if t]
 
-    def _refresh_queue(self):
-        self._fill(self.q_tree, self.queue, self.index)
-        if 0 <= self.index < len(self.queue):
-            self.q_tree.see(str(self.index))
+        def done(tracks):
+            if self.radio_loading == vid:
+                self.radio_loading = False
+            have = {t["id"] for t in self.queue}
+            if vid not in have:
+                return
+            new = [t for t in tracks if t["id"] not in have]
+            self.queue.extend(new)
+            if self.page == "queue":
+                self.refresh_queue()
+            if self.pending_next:
+                self.pending_next = False
+                if new:
+                    self.play_index(self.index + 1)
 
-    def _sel(self, tree):
-        s = tree.selection()
-        return int(s[0]) if s else None
+        def fail(m):
+            self.radio_loading = False
+            log(f"radio failed: {m}")
 
-    def _play_selected_result(self):
-        i = self._sel(self.res_tree)
-        if i is None or i >= len(self.results):
-            return
-        self.queue = [dict(self.results[i])]
-        self.index = -1
-        self.play_index(0)
-
-    def _enqueue_selected(self, next_=False):
-        i = self._sel(self.res_tree)
-        if i is None or i >= len(self.results):
-            return
-        t = dict(self.results[i])
-        if next_ and self.index >= 0:
-            self.queue.insert(self.index + 1, t)
-        else:
-            self.queue.append(t)
-        self._refresh_queue()
-        if self.index < 0:
-            self.play_index(len(self.queue) - 1)
-
-    def _play_selected_queue(self):
-        i = self._sel(self.q_tree)
-        if i is not None:
-            self.play_index(i)
-
-    def _remove_selected_queue(self):
-        i = self._sel(self.q_tree)
-        if i is None or i == self.index:
-            return
-        del self.queue[i]
-        if i < self.index:
-            self.index -= 1
-        self._refresh_queue()
-
-    def _popup(self, e):
-        row = self.res_tree.identify_row(e.y)
-        if row:
-            self.res_tree.selection_set(row)
-            self.res_menu.tk_popup(e.x_root, e.y_root)
-
-    def play_index(self, i):
-        if not (0 <= i < len(self.queue)):
-            return
-        self.index = i
-        t = self.queue[i]
-        self.engine.send("load", f"https://music.youtube.com/watch?v={t['id']}")
-        self.now.config(text=t["title"])
-        self.now_artist.config(text=t["artist"] or " ")
-        self.root.title(f"{t['title']} – YTM Lite")
-        self.t_pos.config(text="0:00")
-        self.seek.set(0)
-        self._refresh_queue()
-        # near the end of the queue? top it up with radio tracks
-        if self.autoplay.get() and len(self.queue) - i <= 2:
-            self._fetch_radio()
+        self.task(work, done, fail)
 
     def next(self, auto=False):
         if not self.queue:
             return
-        if self.shuffle.get() and len(self.queue) > 1:
-            choices = [j for j in range(len(self.queue)) if j != self.index]
-            self.play_index(random.choice(choices))
+        rep = self.s["repeat"]
+        if auto and rep == "one":
+            self.play_index(self.index)
+        elif self.s["shuffle"] and len(self.queue) > 1:
+            self.play_index(random.choice([j for j in range(len(self.queue)) if j != self.index]))
         elif self.index + 1 < len(self.queue):
             self.play_index(self.index + 1)
-        elif self.autoplay.get():
+        elif rep == "all":
+            self.play_index(0)
+        elif self.s["autoplay"]:
             self.pending_next = True
             self._fetch_radio()
         elif auto:
             self.engine.send("stop")
-            self.play_btn.config(text="▶")
 
     def prev(self):
         if self.pos > 3 or self.index <= 0:
@@ -592,106 +1541,280 @@ class App:
             return
         self.engine.send("toggle")
 
-    pos = 0
-    pending_next = False
+    def toggle_shuffle(self):
+        self.s["shuffle"] = not self.s["shuffle"]
+        self._sync_mode_buttons()
+        self.save_settings()
+        self.toast("Shuffle on" if self.s["shuffle"] else "Shuffle off", 1500)
 
-    def _seek_press(self, e):
-        self.dragging = True
+    def cycle_repeat(self):
+        self.s["repeat"] = {"off": "all", "all": "one", "one": "off"}[self.s["repeat"]]
+        self._sync_mode_buttons()
+        self.save_settings()
+        self.toast({"off": "Repeat off", "all": "Repeat queue", "one": "Repeat this song"}[self.s["repeat"]], 1500)
 
-    def _seek_release(self, e):
-        self.dragging = False
-        if self.dur:
-            self.engine.send("seek", float(self.seek.get()))
+    def _sync_mode_buttons(self):
+        self.btn_shuffle.configure(image=self.icon("shuffle", ACCENT if self.s["shuffle"] else DIM, 18))
+        rep = self.s["repeat"]
+        self.btn_repeat.configure(image=self.icon("repeat1" if rep == "one" else "repeat",
+                                                  ACCENT if rep != "off" else DIM, 18))
 
+    def _seek_changed(self, v):
+        self.seek_hold = time.time() + 0.8
+        self.t_pos.configure(text=fmt_time(v))
+        if self._seek_job:
+            self.root.after_cancel(self._seek_job)
+
+        def go():
+            self._seek_job = None
+            if self.dur:
+                self.engine.send("seek", float(v))
+        self._seek_job = self.root.after(220, go)
+
+    def _vol_changed(self, v):
+        self.s["volume"] = int(v)
+        self.engine.send("volume", int(v))
+        if self.muted:
+            self.toggle_mute()
+        self.save_settings()
+
+    def _vol_step(self, d):
+        v = max(0, min(100, self.s["volume"] + d))
+        self.vol.set(v)
+        self._vol_changed(v)
+
+    def toggle_mute(self):
+        self.muted = not self.muted
+        self.engine.send("mute", self.muted)
+        self.btn_mute.configure(image=self.icon("mute" if self.muted else "volume", ACCENT if self.muted else DIM, 18))
+
+    def _set_cover(self, label, url, size):
+        label._want = url
+        ph = self._ph if size <= 64 else placeholder_cover(size * 2)
+        label.configure(image=ctk.CTkImage(ph, ph, size=(size, size)))
+        if not url:
+            return
+        key = (url, size)
+        if key in self._img_cache:
+            im = self._img_cache[key]
+            label.configure(image=ctk.CTkImage(im, im, size=(size, size)))
+            return
+
+        def work():
+            r = requests.get(url, timeout=10)
+            r.raise_for_status()
+            im = Image.open(io.BytesIO(r.content)).convert("RGB")
+            w, h = im.size
+            s = min(w, h)
+            im = im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
+            return rounded(im.resize((size * 2, size * 2), Image.LANCZOS), size // 5)
+
+        def done(im):
+            if len(self._img_cache) > 60:
+                self._img_cache.pop(next(iter(self._img_cache)))
+            self._img_cache[key] = im
+            if getattr(label, "_want", None) == url:
+                label.configure(image=ctk.CTkImage(im, im, size=(size, size)))
+
+        self.task(work, done, fail=lambda m: None)
+
+    # ------------------------------------------------ mini player / tray / window
     def toggle_mini(self):
         self.mini = not self.mini
         if self.mini:
             self._normal_geom = self.root.geometry()
-            self.top.pack_forget()
-            self.tabs.pack_forget()
+            self.sidebar.grid_remove()
+            self.main.grid_remove()
+            self.right.grid_remove()
+            self.player.grid_configure(row=0, rowspan=2)
+            self.player.grid_columnconfigure(2, weight=0, uniform="")
+            self.root.grid_rowconfigure(0, weight=0)
+            self.root.minsize(560, 92)
+            self.root.geometry("620x92")
             self.root.attributes("-topmost", True)
-            self.on_top.set(True)
-            self.root.geometry("420x125")
         else:
-            self.bar.pack_forget()
-            self.top.pack(fill="x")
-            self.tabs.pack(fill="both", expand=True, padx=8)
-            self.bar.pack(fill="x", side="bottom")
-            self.root.geometry(getattr(self, "_normal_geom", "640x520"))
+            self.player.grid_configure(row=1, rowspan=1)
+            self.player.grid_columnconfigure(2, weight=3, uniform="p")
+            self.root.grid_rowconfigure(0, weight=1)
+            self.right.grid()
+            self.sidebar.grid()
+            self.main.grid()
+            self.root.attributes("-topmost", False)
+            self.root.minsize(820, 520)
+            self.root.geometry(getattr(self, "_normal_geom", "1080x680"))
 
-    # ---------- event pump from worker threads
+    def _start_tray(self):
+        try:
+            import pystray
+        except Exception:
+            log("tray unavailable\n" + traceback.format_exc())
+            return
+        post = self.ui.put
+        menu = pystray.Menu(
+            pystray.MenuItem("Show YTM Lite", lambda i, it: post(("show", None)), default=True),
+            pystray.MenuItem("Play / Pause", lambda i, it: post(("call", self.toggle))),
+            pystray.MenuItem("Next", lambda i, it: post(("call", self.next))),
+            pystray.MenuItem("Previous", lambda i, it: post(("call", self.prev))),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", lambda i, it: post(("call", self.quit))))
+        try:
+            self.tray = pystray.Icon("ytmlite", app_icon(64), APP, menu)
+            threading.Thread(target=self.tray.run, daemon=True).start()
+        except Exception:
+            log("tray failed\n" + traceback.format_exc())
+            self.tray = None
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.state("normal")
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        if not self.mini:
+            self.root.after(150, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
+    def on_close(self):
+        if self.tray and self.s["close_to_tray"]:
+            self.save_settings(True)
+            self.root.withdraw()
+            if not self.s.get("tray_notified"):
+                self.s["tray_notified"] = True
+                self.save_settings()
+                try:
+                    self.tray.notify("Still playing here. Click the icon to open it, right-click to quit.", APP)
+                except Exception:
+                    pass
+        else:
+            self.quit()
+
+    def quit(self):
+        if self.mini:
+            self.toggle_mini()
+        self.save_settings(True)
+        try:
+            self.engine.send("quit")
+            self.engine.join(timeout=3)
+        except Exception:
+            pass
+        if self.tray:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+        self.root.destroy()
+
+    # ------------------------------------------------ events from worker threads
     def _pump(self):
         try:
-            while True:
+            for _ in range(200):
                 kind, data = self.ui.get_nowait()
                 if kind == "status":
                     self._status(data)
-                elif kind == "results":
-                    self.results = data
-                    self._fill(self.res_tree, data)
-                    if not data:
-                        self.res_tree.insert("", "end", values=("No results", "", ""))
-                    else:
-                        self.res_tree.focus_set()
-                        self.res_tree.selection_set("0")
-                        self.res_tree.focus("0")
-                elif kind == "radio":
-                    vid, tracks = data
-                    if self.radio_loading == vid:
-                        self.radio_loading = False
-                    have = {t["id"] for t in self.queue}
-                    if vid not in have:  # queue was replaced meanwhile
-                        continue
-                    new = [t for t in tracks if t["id"] not in have]
-                    self.queue.extend(new)
-                    self._refresh_queue()
-                    if self.pending_next:
-                        self.pending_next = False
-                        if new:
-                            self.play_index(self.index + 1)
+                elif kind == "call":
+                    data()
                 elif kind == "ended":
+                    if data == "failed":
+                        self.toast("Couldn't play that one, skipping")
                     self.next(auto=True)
-                elif kind == "error":
-                    if data.startswith("Search"):
-                        self.results = []
-                        self._fill(self.res_tree, [])
-                        self.res_tree.insert("", "end", values=(data, "", ""))
-                    else:
-                        self.now_artist.config(text=data)
+                elif kind == "show":
+                    self.show_window()
                 elif kind == "fatal":
-                    messagebox.showerror("YTM Lite", data)
-                    self.root.destroy()
+                    from tkinter import messagebox
+                    messagebox.showerror(APP, data)
+                    self.quit()
                     return
         except queue.Empty:
             pass
-        self.root.after(150, self._pump)
+        except Exception:
+            log("UI error\n" + traceback.format_exc())
+        try:
+            self.root.after(100, self._pump)
+        except tk.TclError:
+            pass
 
     def _status(self, s):
         self.pos = s["pos"] or 0
         dur = s["dur"] or 0
-        if dur != self.dur:
+        if dur and dur != self.dur:
             self.dur = dur
             self.seek.configure(to=max(dur, 1))
-            self.t_dur.config(text=fmt_time(dur))
-        if not self.dragging:
-            self.seek.set(self.pos)
-        self.t_pos.config(text=fmt_time(self.seek.get() if self.dragging else self.pos))
-        if s["loading"]:
-            self.play_btn.config(text="…")
-        else:
-            self.play_btn.config(text="▶" if (s["paused"] or s["idle"]) else "⏸")
+            self.t_dur.configure(text=fmt_time(dur))
+        if time.time() > self.seek_hold:
+            if self.dur:
+                self.seek.set(min(self.pos, self.dur))
+            self.t_pos.configure(text=fmt_time(self.pos))
+        playing = not (s["paused"] or s["idle"])
+        want = "pause" if playing or s["loading"] else "play"
+        if getattr(self, "_play_icon", None) != want:
+            self._play_icon = want
+            self.btn_play.configure(image=self.icon(want, "#111111", 20))
 
-    def quit(self):
-        self.engine.send("quit")
-        self.engine.join(timeout=3)
-        self.root.destroy()
+
+# ---------------------------------------------------------------- startup helpers
+DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_preset": "Flat", "saved": [],
+            "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
+            "geometry": None}
+
+
+def load_settings():
+    s = json.loads(json.dumps(DEFAULTS))
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            s.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+    if not isinstance(s.get("eq_gains"), list) or len(s["eq_gains"]) != 10:
+        s["eq_gains"] = [0.0] * 10
+    s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
+    if s.get("repeat") not in ("off", "all", "one"):
+        s["repeat"] = "off"
+    if s.get("eq_preset") not in list(EQ_PRESETS) + ["Custom"]:
+        s["eq_preset"] = "Custom"
+    try:
+        s["volume"] = max(0, min(100, int(s.get("volume", 70))))
+    except (TypeError, ValueError):
+        s["volume"] = 70
+    return s
+
+
+def single_instance():
+    """Returns a listening socket; None if another copy is running (it's asked to show itself);
+    'unknown' if the port is taken by something else (then we just start)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if IS_WIN and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        s.bind(("127.0.0.1", INSTANCE_PORT))
+        s.listen(2)
+        return s
+    except OSError:
+        s.close()
+        try:
+            c = socket.create_connection(("127.0.0.1", INSTANCE_PORT), timeout=1)
+            c.sendall(b"show")
+            c.close()
+        except OSError:
+            return "unknown"
+        return None
+
+
+def listen_for_show(sock, app):
+    def run():
+        while True:
+            try:
+                c, _ = sock.accept()
+                c.close()
+                app.ui.put(("show", None))
+            except OSError:
+                return
+    threading.Thread(target=run, daemon=True).start()
 
 
 def update_bundled_ytdlp():
-    """In the packaged .exe, keep the bundled yt-dlp.exe current (YouTube changes often)."""
     exe = os.path.join(HERE, "yt-dlp.exe")
-    if not (getattr(sys, "frozen", False) and os.path.isfile(exe)):
+    if not (FROZEN and os.path.isfile(exe)):
         return
+
     def run():
         try:
             subprocess.run([exe, "-U"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -702,63 +1825,140 @@ def update_bundled_ytdlp():
     threading.Thread(target=run, daemon=True).start()
 
 
+def make_root():
+    if IS_WIN:
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ytmlite.player")
+        except Exception:
+            pass
+    ctk.set_appearance_mode("dark")
+    root = ctk.CTk()
+    root.report_callback_exception = lambda *exc: log("UI error:\n" + "".join(traceback.format_exception(*exc)))
+    return root
+
+
+# ---------------------------------------------------------------- self tests (used by the GitHub build)
 def selftest():
-    """Headless check used by the GitHub build: mpv starts, IPC works, search + playback work."""
     ok = True
     log(f"selftest: HERE={HERE} mpv={find_exe('mpv')} yt-dlp={find_exe('yt-dlp')}")
-    try:
-        root = tk.Tk()
-        root.update()
-        root.destroy()
-        log("tk window: OK")
-    except Exception as e:
-        ok = False
-        log(f"tk window: FAIL {e!r}")
     mpv = None
     try:
         mpv = MPV()
         log(f"mpv IPC: OK, {mpv.get('mpv-version')}")
+        f = eq_filter([float(x) for x in EQ_PRESETS["Rock"]])
+        mpv.request("set_property", "af", f)
+        got = mpv.get("af")
+        log(f"equalizer: {'OK' if got else 'FAIL'}  af={got}")
+        ok = ok and bool(got)
     except Exception:
         ok = False
         log("mpv IPC: FAIL\n" + traceback.format_exc())
-    vid = "dQw4w9WgXcQ"
     try:
-        res = [t for t in map(track_from, YTMusic().search("never gonna give you up", filter="songs", limit=5)) if t]
-        log(f"search: OK, {len(res)} results, first={res[0] if res else None}")
-        if res:
-            vid = res[0]["id"]
+        res = [x for x in (item_from_search(r, "community_playlists")
+                           for r in YTMusic().search("lofi beats", filter="community_playlists", limit=5)) if x]
+        log(f"playlist search: OK, {len(res)} results, first={res[0] if res else None}")
     except Exception:
-        log("search: FAIL (may just be blocked on CI)\n" + traceback.format_exc())
+        log("playlist search: FAIL\n" + traceback.format_exc())
     if mpv:
-        try:
-            mpv.request("loadfile", f"https://music.youtube.com/watch?v={vid}", "replace")
-            pos = None
-            for _ in range(60):
-                time.sleep(1)
-                pos = mpv.get("time-pos")
-                if pos and pos > 1:
-                    break
-            log(f"playback: {'OK' if pos and pos > 1 else 'no audio position (may be blocked on CI)'} pos={pos}")
-        except Exception:
-            log("playback: FAIL\n" + traceback.format_exc())
         mpv.quit()
+    for link in ("https://music.youtube.com/watch?v=abc123&list=RDAMVMabc123", "https://youtu.be/xyz",
+                 "https://music.youtube.com/playlist?list=PL123", "https://music.youtube.com/browse/MPREb_1"):
+        log(f"parse_link {link} -> {parse_link(link)}")
     log(f"selftest: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
 
+def screenshot_tour(outdir):
+    """Drives the real UI and saves screenshots so the build can be checked visually."""
+    from PIL import ImageGrab
+    os.makedirs(outdir, exist_ok=True)
+    root = make_root()
+    s = load_settings()
+    s["geometry"] = "1080x680+10+10"
+    app = App(root, s)
+    n = [0]
+
+    def shot(name):
+        root.update_idletasks()
+        root.update()
+        x, y = root.winfo_rootx(), root.winfo_rooty()
+        w, h = root.winfo_width(), root.winfo_height()
+        n[0] += 1
+        ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True).save(
+            os.path.join(outdir, f"{n[0]:02d}-{name}.png"))
+        log(f"screenshot {name}")
+
+    def first_playlist():
+        items = app.search_list.items
+        if items:
+            app.save_item(items[0])
+            app.open_collection(items[0])
+
+    steps = [
+        (1500, lambda: shot("start")),
+        (100, lambda: (app.search_entry.insert(0, "daft punk"), app.do_search())),
+        (6000, lambda: shot("search-songs")),
+        (100, lambda: (app.search_kind.set("Playlists"), app.do_search())),
+        (6000, lambda: shot("search-playlists")),
+        (100, first_playlist),
+        (7000, lambda: shot("playlist")),
+        (100, lambda: app.play_collection(0)),
+        (4000, lambda: shot("playing")),
+        (100, lambda: app.show("library")),
+        (1500, lambda: shot("library")),
+        (100, lambda: (app.show("eq"), app.apply_preset("Rock"))),
+        (1500, lambda: shot("equalizer")),
+        (100, lambda: app.show("account")),
+        (1000, lambda: shot("account")),
+        (100, lambda: app.show("queue")),
+        (1500, lambda: shot("queue")),
+        (100, app.toggle_mini),
+        (1500, lambda: shot("mini")),
+        (100, app.toggle_mini),
+        (100, lambda: app.apply_preset("Flat")),
+        (500, app.quit),
+    ]
+
+    def run(i=0):
+        if i >= len(steps):
+            return
+        delay, fn = steps[i]
+
+        def go():
+            try:
+                fn()
+            except Exception:
+                log(f"tour step {i} failed\n" + traceback.format_exc())
+            run(i + 1)
+        root.after(delay, go)
+
+    run()
+    root.mainloop()
+    return 0
+
+
+# ---------------------------------------------------------------- main
 def main():
     try:
         open(LOG_FILE, "w").close()
     except OSError:
         pass
-    log(f"YTM Lite starting. python={sys.version.split()[0]} frozen={getattr(sys, 'frozen', False)} dir={HERE}")
+    log(f"{APP} starting. python={sys.version.split()[0]} frozen={FROZEN} dir={HERE} data={DATA_DIR}")
     if "--selftest" in sys.argv:
         sys.exit(selftest())
+    if "--screenshots" in sys.argv:
+        sys.exit(screenshot_tour(sys.argv[sys.argv.index("--screenshots") + 1]))
+    lock = single_instance()
+    if lock is None:
+        log("already running; asked the other window to show itself")
+        return
     try:
         update_bundled_ytdlp()
-        root = tk.Tk()
-        root.report_callback_exception = lambda *exc: log("UI error:\n" + "".join(traceback.format_exception(*exc)))
-        App(root)
+        root = make_root()
+        app = App(root, load_settings())
+        if hasattr(lock, "accept"):
+            listen_for_show(lock, app)
         log("window open")
         root.mainloop()
     except SystemExit:
@@ -767,9 +1967,10 @@ def main():
         err = traceback.format_exc()
         log("CRASH:\n" + err)
         try:
+            from tkinter import messagebox
             r = tk.Tk()
             r.withdraw()
-            messagebox.showerror("YTM Lite crashed", f"{err[-1500:]}\n\nLog file: {LOG_FILE}")
+            messagebox.showerror(f"{APP} crashed", f"{err[-1500:]}\n\nLog file: {LOG_FILE}")
         except Exception:
             pass
         sys.exit(1)

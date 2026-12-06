@@ -29,13 +29,25 @@ jobs:
         timeout-minutes: 5
         run: |
           $exe = "dist\YTM Lite\YTM Lite.exe"
+          $log = "$env:APPDATA\YTM Lite\ytm_lite.log"
           $p = Start-Process $exe -ArgumentList "--selftest" -PassThru -Wait
-          Write-Host "---- ytm_lite.log ----"
-          Get-Content "dist\YTM Lite\ytm_lite.log" -ErrorAction SilentlyContinue
-          Write-Host "---- mpv.log (last 40 lines) ----"
-          Get-Content "dist\YTM Lite\mpv.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'ytdl|error|\]\[e\]|\]\[w\]|ERROR|WARNING' | Select-Object -First 80
-          Remove-Item "dist\YTM Lite\*.log" -ErrorAction SilentlyContinue
+          Write-Host "---- self-test log ----"; Get-Content $log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
+
+      - name: Screenshot tour of the real UI
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $exe = "dist\YTM Lite\YTM Lite.exe"
+          Start-Process $exe -ArgumentList "--screenshots", "$PWD\screens" -Wait
+          Write-Host "---- tour log ----"; Get-Content "$env:APPDATA\YTM Lite\ytm_lite.log" -ErrorAction SilentlyContinue
+          Get-ChildItem screens
+          Get-Process | Where-Object { $_.Name -in "mpv", "YTM Lite" } | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screens
 
       - name: Re-zip without logs
         shell: pwsh

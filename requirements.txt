@@ -1,2 +1,6 @@
 ytmusicapi>=1.7
 yt-dlp
+customtkinter>=5.2
+pystray>=0.19
+pillow>=10
+requests

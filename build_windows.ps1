@@ -34,7 +34,7 @@ Step "Creating build environment (one time, ~1 min)"
 if (-not (Test-Path ".build-venv")) { & $py -m venv .build-venv }
 $vpy = ".\.build-venv\Scripts\python.exe"
 & $vpy -m pip install --quiet --upgrade pip
-& $vpy -m pip install --quiet --upgrade pyinstaller ytmusicapi py7zr
+& $vpy -m pip install --quiet --upgrade pyinstaller py7zr -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 # --- 3. Build the exe ---------------------------------------------------------
@@ -42,9 +42,11 @@ Step "Building YTM Lite.exe"
 # --onedir starts faster and uses less RAM than --onefile (no unpacking on every launch)
 & $vpy -m PyInstaller ytm_lite.py `
     --name "YTM Lite" --onedir --windowed --noconfirm --clean `
-    --collect-data ytmusicapi `
+    --icon icon.ico `
+    --collect-data ytmusicapi --collect-data customtkinter `
+    --hidden-import pystray._win32 --hidden-import PIL.ImageGrab `
     --exclude-module numpy --exclude-module pandas --exclude-module matplotlib `
-    --exclude-module PIL --exclude-module unittest --exclude-module pydoc
+    --exclude-module unittest --exclude-module pydoc
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 $out = Join-Path $PSScriptRoot "dist\YTM Lite"
 
