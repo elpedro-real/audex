@@ -33,7 +33,7 @@ jobs:
           Write-Host "---- ytm_lite.log ----"
           Get-Content "dist\YTM Lite\ytm_lite.log" -ErrorAction SilentlyContinue
           Write-Host "---- mpv.log (last 40 lines) ----"
-          Get-Content "dist\YTM Lite\mpv.log" -Tail 40 -ErrorAction SilentlyContinue
+          Get-Content "dist\YTM Lite\mpv.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'ytdl|error|\]\[e\]|\]\[w\]|ERROR|WARNING' | Select-Object -First 80
           Remove-Item "dist\YTM Lite\*.log" -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
 
