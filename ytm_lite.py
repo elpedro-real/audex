@@ -14,6 +14,7 @@ import json
 import os
 import queue
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -496,6 +497,71 @@ def parse_link(text):
     return None
 
 
+def parse_login(raw):
+    """Pull the cookie + x-goog-authuser out of whatever the user pasted:
+    'Copy request headers' (Chrome/Edge/Firefox, any layout), 'Copy as cURL' (bash or cmd),
+    'Copy as fetch', or just the cookie value. Returns (cookie, authuser) or raises ValueError."""
+    txt = (raw or "").replace("\r", "").strip()
+    if '^"' in txt:  # cURL (cmd) escapes quotes and specials with ^
+        txt = re.sub(r"\^(.)", r"\1", txt)
+    txt = re.sub(r"\\\n", " ", txt)  # cURL line continuations
+    found = {}
+
+    def put(name, val):
+        name, val = name.strip().lower(), val.strip()
+        if name in ("cookie", "x-goog-authuser") and val and name not in found:
+            found[name] = val
+
+    for m in re.finditer(r"(?:-H|--header)\s+(['\"])(.*?)\1", txt, re.S):       # cURL headers
+        k, _, v = m.group(2).partition(":")
+        put(k, v)
+    for m in re.finditer(r"(?:-b|--cookie)\s+(['\"])(.*?)\1", txt, re.S):       # cURL -b
+        put("cookie", m.group(2))
+    for m in re.finditer(r'"(cookie|x-goog-authuser)"\s*:\s*"((?:[^"\\]|\\.)*)"', txt, re.I):  # fetch
+        put(m.group(1), m.group(2).replace('\\"', '"'))
+    lines = [ln.strip() for ln in txt.split("\n")]
+    for i, ln in enumerate(lines):                                              # header lines
+        low = ln.lower()
+        for key in ("cookie", "x-goog-authuser"):
+            if low.startswith(key + ":"):
+                val = ln[len(key) + 1:].strip()
+                if not val and i + 1 < len(lines):  # Chrome "name:" / "value" on separate lines
+                    val = lines[i + 1]
+                put(key, val)
+            elif low == key and i + 1 < len(lines):
+                put(key, lines[i + 1])
+    if "cookie" not in found and "SAPISID=" in txt and "\n" not in txt:        # just the cookie
+        put("cookie", txt.removeprefix("Cookie:").removeprefix("cookie:"))
+    cookie = found.get("cookie", "")
+    if not cookie:
+        raise ValueError("No cookie found in what you pasted. Copy a 'browse' request from music.youtube.com "
+                         "(right-click → Copy → Copy as cURL, or Copy request headers).")
+    if "__Secure-3PAPISID=" not in cookie:
+        raise ValueError("That cookie isn't from a signed-in session. Make sure you're signed in on "
+                         "music.youtube.com, then copy the request again.")
+    # ytmusicapi reads the cookie with SimpleCookie, which rejects the WHOLE cookie if any one value is odd.
+    # Keep only the pairs it accepts (YouTube's login cookies are always plain values).
+    from http.cookies import SimpleCookie, CookieError
+    keep = []
+    for pair in (p.strip() for p in cookie.replace('"', "").split(";")):
+        if "=" not in pair:
+            continue
+        try:
+            c = SimpleCookie()
+            c.load(pair)
+            if c:
+                keep.append(pair)
+        except CookieError:
+            pass
+    cookie = "; ".join(keep)
+    if "__Secure-3PAPISID=" not in cookie:
+        raise ValueError("Couldn't read the login cookie. Try copying the request again.")
+    authuser = found.get("x-goog-authuser", "0")
+    if not authuser.isdigit():
+        authuser = "0"
+    return cookie, authuser
+
+
 def link_for(item):
     if item["kind"] == "song":
         return f"https://music.youtube.com/watch?v={item['id']}"
@@ -942,21 +1008,27 @@ class App:
         self.pill(b, "Disconnect", self.disconnect_account).pack(side="left", padx=8)
 
         self.acct_form = ctk.CTkFrame(self.acct_card, fg_color="transparent")
-        steps = ("See your own playlists and Liked songs:\n"
-                 "  1.  Open music.youtube.com in Chrome or Edge and make sure you're signed in.\n"
-                 "  2.  Press F12, open the Network tab, then click Library on the page.\n"
-                 "  3.  In the filter box type  browse  and click a request named browse?… (method POST).\n"
-                 "  4.  Right-click it → Copy → Copy request headers.\n"
-                 "  5.  Paste below and press Connect.   (Firefox: Headers tab → Raw → copy all.)\n"
-                 "The login is stored only on this PC, in your user folder, and is only sent to YouTube.")
+        steps = ("See your own playlists and Liked songs. Takes about a minute:\n"
+                 "  1.  Open  music.youtube.com  in your browser (Chrome, Edge, Firefox…) and sign in.\n"
+                 "  2.  Press  F12  to open developer tools and click the  Network  tab.\n"
+                 "  3.  Type  browse  in the Network filter box, then press  F5  to reload the page.\n"
+                 "  4.  Right-click any line that appears (e.g. browse?prettyPrint=false) → Copy → Copy as cURL\n"
+                 "        (any cURL option works; Copy request headers works too).\n"
+                 "  5.  Click in the box below, press Ctrl+V, then Connect.\n"
+                 "Your login stays on this PC (in your user folder) and is only ever sent to YouTube.")
         ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=DIM, anchor="w",
                      justify="left").pack(anchor="w")
         self.acct_text = ctk.CTkTextbox(self.acct_form, height=90, fg_color=CARD2, text_color=FG, corner_radius=10,
                                         font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11),
                                         border_width=0)
         self.acct_text.pack(fill="x", pady=(12, 10))
-        self.acct_btn = self.pill(self.acct_form, "Connect", self.connect_account, primary=True, icon="account")
-        self.acct_btn.pack(anchor="w")
+        row = ctk.CTkFrame(self.acct_form, fg_color="transparent")
+        row.pack(fill="x")
+        self.acct_btn = self.pill(row, "Connect", self.connect_account, primary=True, icon="account")
+        self.acct_btn.pack(side="left")
+        self.acct_err = ctk.CTkLabel(row, text="", font=self.f_body, text_color=ACCENT_H, anchor="w",
+                                     justify="left", wraplength=560)
+        self.acct_err.pack(side="left", padx=14, fill="x", expand=True)
 
         card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
         card.pack(fill="x", pady=(16, 0))
@@ -1350,16 +1422,27 @@ class App:
         self.refresh_account_badge()
 
     def connect_account(self):
-        raw = self.acct_text.get("1.0", "end").strip()
-        if "cookie" not in raw.lower():
-            self.toast("That doesn't include a cookie header. Follow the steps and copy the request headers.", 5000)
+        raw = self.acct_text.get("1.0", "end")
+        try:
+            cookie, authuser = parse_login(raw)
+        except ValueError as e:
+            self.acct_err.configure(text=str(e))
             return
+        self.acct_err.configure(text="", text_color=DIM)
         self.acct_btn.configure(state="disabled", text="Connecting…")
         tmp = AUTH_FILE + ".new"
 
         def work():
-            ytmusicapi.setup(filepath=tmp, headers_raw=raw)
-            YTMusic(tmp).get_library_playlists(limit=1)  # proves the login works
+            # 'authorization' marks this as a browser login; ytmusicapi recomputes the real value per request
+            ytmusicapi.setup(filepath=tmp, headers_raw=f"cookie: {cookie}\nx-goog-authuser: {authuser}\n"
+                                                       f"authorization: SAPISIDHASH 0_0")
+            try:
+                YTMusic(tmp).get_library_playlists(limit=1)  # proves the login works
+            except Exception as e:
+                log("login check failed\n" + traceback.format_exc())
+                raise RuntimeError("YouTube didn't accept that login. Make sure you're signed in on "
+                                   "music.youtube.com, reload the page and copy a fresh 'browse' request. "
+                                   f"({str(e).splitlines()[0][:120] if str(e) else type(e).__name__})")
             os.replace(tmp, AUTH_FILE)
             return True
 
@@ -1377,7 +1460,7 @@ class App:
             except OSError:
                 pass
             self.acct_btn.configure(state="normal", text="Connect")
-            self.toast(f"Couldn't connect: {m}", 6000)
+            self.acct_err.configure(text=m, text_color=ACCENT_H)
 
         self.task(work, done, fail)
 
