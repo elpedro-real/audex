@@ -71,8 +71,25 @@ Invoke-WebRequest $asset.browser_download_url -OutFile $archive -UseBasicParsing
 
 $tmp = Join-Path $env:TEMP "ytmlite-mpv"
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-& $vpy -c "import py7zr, sys; py7zr.SevenZipFile(sys.argv[1]).extractall(sys.argv[2])" $archive $tmp
-if ($LASTEXITCODE -ne 0) { throw "Could not extract mpv" }
+New-Item -ItemType Directory $tmp | Out-Null
+# mpv's .7z uses the BCJ2 filter, so try real 7-Zip first, then Windows' built-in tar (libarchive), then py7zr
+$sevenZip = @((Get-Command 7z -ErrorAction SilentlyContinue).Source,
+              "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") |
+            Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$ok = $false
+if ($sevenZip) {
+    & $sevenZip x $archive "-o$tmp" -y | Out-Null
+    $ok = ($LASTEXITCODE -eq 0)
+}
+if (-not $ok -and (Get-Command tar -ErrorAction SilentlyContinue)) {
+    & tar -xf $archive -C $tmp 2>$null
+    $ok = ($LASTEXITCODE -eq 0)
+}
+if (-not $ok) {
+    & $vpy -c "import py7zr, sys; py7zr.SevenZipFile(sys.argv[1]).extractall(sys.argv[2])" $archive $tmp
+    $ok = ($LASTEXITCODE -eq 0)
+}
+if (-not $ok) { throw "Could not extract mpv. Install 7-Zip (https://7-zip.org) and run this again." }
 $mpv = Get-ChildItem $tmp -Recurse -Filter "mpv.exe" | Select-Object -First 1
 if (-not $mpv) { throw "mpv.exe not found in archive" }
 Copy-Item $mpv.FullName $out -Force
