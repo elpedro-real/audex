@@ -1,54 +1,23 @@
 # YTM Lite
 
-A small desktop player for YouTube Music. It uses YouTube Music's own search and plays audio through **mpv**, with no browser involved.
+A lightweight desktop player for **YouTube Music**. It's a native app, not a browser tab, so it uses a fraction of the RAM.
 
-| | RAM (typical) |
-|---|---|
-| music.youtube.com in a Chrome/Edge tab | 400 – 900 MB |
-| YTM Lite (Python UI + mpv, audio only) | ~60 – 100 MB |
+## Download (Windows)
 
-It saves memory by:
-- Using a plain Tkinter window: no web engine, no JavaScript, no video, no ads.
-- Running mpv with `--no-video` and a small buffer (6 MiB instead of mpv's default 150 MiB).
-- Streaming the best audio-only format.
+Go to the **[latest release](../../releases/tag/latest)**, download **YTM-Lite-Windows.zip**, unzip it and run **YTM Lite.exe**.
+Nothing else needs installing. If Windows says "Windows protected your PC", click **More info → Run anyway**. This happens because the app isn't code-signed.
 
-## Easiest: build a ready-to-use .exe (Windows)
+## Features
 
-1. Install **Python** from https://www.python.org/downloads/ and tick **"Add Python to PATH"**. You only need it for the build.
-2. Double-click **`build_windows.bat`** and wait about 2–3 minutes.
-3. You get:
-   - `dist\YTM Lite\YTM Lite.exe` (mpv and yt-dlp are already inside that folder)
-   - a **"YTM Lite" shortcut on your Desktop**
-   - `YTM-Lite-Windows.zip`, which you can copy to any Windows PC, unzip and run. That PC doesn't need Python.
-
-The exe updates its bundled yt-dlp in the background each time it starts, so it keeps working when YouTube changes things.
-If Windows SmartScreen warns about an unknown app, click **More info → Run anyway**. This happens because the exe isn't code-signed.
-The Desktop shortcut points into this folder, so keep the folder (or move `dist\YTM Lite` somewhere permanent and make a new shortcut).
-
-## Manual setup (run from source, any OS)
-
-1. **Python 3.8+**: https://www.python.org/downloads/ (on Windows, tick "Add Python to PATH").
-2. **mpv**:
-   - Windows: download a build from https://mpv.io/installation/ and either add it to PATH or just **copy `mpv.exe` into this folder**. You can also use `winget install mpv` or `scoop install mpv`.
-   - macOS: `brew install mpv python-tk`
-   - Linux: `sudo apt install mpv python3-tk` (or your distro's equivalent)
-3. **Python packages**:
-   ```
-   pip install -r requirements.txt
-   ```
-
-## Run
-
-- Windows: double-click `run_windows.bat` (no console window)
-- macOS / Linux: `./run.sh` or `python3 ytm_lite.py`
-
-## Using it
-
-- Type a search and press **Enter**. The dropdown switches between *Songs* and *Videos*.
-- **Double-click** a result to play it. With *Autoplay* on, the YouTube Music "radio" for that song fills the queue, so music keeps going.
-- **Right-click** a result for *Play next* and *Add to queue*.
-- The **Queue** tab: double-click to jump to a song, press **Delete** to remove one.
-- **Mini**: shrinks to a small always-on-top player bar (the overlay).
+- **Search** songs, videos, **people's playlists** and **albums**, all from YouTube Music's own search.
+- **Paste any YouTube or YouTube Music link** (song, playlist, album or mix) into the search box to open it, or on the Library page to save it.
+- **Library**: save anything with right-click → *Save to library*, or the ♥ button on a playlist.
+- **Your account**: connect it to see your own playlists and Liked songs (Account page; the steps are shown in the app).
+- **10-band equalizer** with presets: Bass Boost, Rock, Pop, Vocal, Electronic, Hip-Hop, Jazz, Classical, Loudness, Late Night and more.
+- **System tray**: closing the window keeps the music playing next to the clock. Click the tray icon to reopen; right-click it for Play/Pause, Next, Previous or Quit. You can turn this off on the Account page.
+- **Mini player**: a small always-on-top bar (button at the bottom right, or Ctrl+M).
+- **Autoplay** continues with similar songs when the queue runs out. Shuffle and repeat (all / one) are also available.
+- Settings, saved items and the login are stored in `%APPDATA%\YTM Lite`.
 
 ### Shortcuts
 | Key | Action |
@@ -56,11 +25,35 @@ The Desktop shortcut points into this folder, so keep the folder (or move `dist\
 | Space | Play / pause |
 | Ctrl + → / ← | Next / previous |
 | Ctrl + ↑ / ↓ | Volume |
-| Ctrl + F | Jump to search |
-| Ctrl + M | Toggle mini mode |
+| Ctrl + F | Search |
+| Ctrl + L | Paste a link into Library |
+| Ctrl + M | Mini player |
+
+## Why it's light
+
+- The UI is native (Tk); there's no web engine.
+- Audio comes from **mpv** with video decoding turned off and a 6 MiB buffer instead of mpv's default 150 MiB.
+- Only the audio stream is downloaded.
+
+## How the exe is built
+
+Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It:
+1. builds the exe with PyInstaller,
+2. adds `mpv.exe` and `yt-dlp.exe`,
+3. runs a self-test and a screenshot tour of the real UI (the screenshots go to the `screenshots` branch),
+4. publishes the zip as the `latest` release.
+
+You can also build it yourself on Windows: install Python, then double-click `build_windows.bat`.
+
+## Run from source (any OS)
+
+You need Python 3.9+ and mpv (`brew install mpv` / `sudo apt install mpv python3-tk`). Then:
+```
+pip install -r requirements.txt
+python ytm_lite.py
+```
 
 ## Troubleshooting
 
-- **"mpv was not found"**: put `mpv.exe` next to `ytm_lite.py`, or add mpv to PATH.
-- **Songs never start or are skipped right away**: YouTube changes things often, so update yt-dlp with `pip install -U yt-dlp`.
-- **Search stops working**: update the search library with `pip install -U ytmusicapi`.
+- **Songs won't play:** the exe updates yt-dlp automatically on start. If you run from source, use `pip install -U yt-dlp`.
+- **Something broke:** check `%APPDATA%\YTM Lite\ytm_lite.log` and `mpv.log`.

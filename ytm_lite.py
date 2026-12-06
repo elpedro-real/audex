@@ -211,6 +211,15 @@ def draw_icon(name, color, size=24, scale=2):
     return im.resize((size * scale, size * scale), Image.LANCZOS)
 
 
+def round_button(name, size=44, bg=FG, fg="#111111", scale=2):
+    S = size * 4
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(im).ellipse([0, 0, S - 1, S - 1], fill=bg)
+    ic = draw_icon(name, fg, size=int(size * 0.5), scale=4)
+    im.paste(ic, ((S - ic.width) // 2, (S - ic.height) // 2), ic)
+    return im.resize((size * scale, size * scale), Image.LANCZOS)
+
+
 def app_icon(size=256):
     S = size * 4
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
@@ -437,7 +446,7 @@ def item_from_search(r, flt):
             author = ", ".join(a.get("name", "") for a in author if isinstance(a, dict))
         count = r.get("itemCount")
         return {"kind": "playlist", "id": pid, "title": r.get("title") or "Playlist",
-                "artist": author or "", "dur": f"{count} songs" if count else "Playlist",
+                "artist": author or "", "dur": f"{count} songs" if count else "",
                 "thumb": pick_thumb(r.get("thumbnails"), 200)}
     if flt == "albums":
         if not r.get("browseId"):
@@ -915,7 +924,10 @@ class App:
                      font=self.f_small, text_color=FAINT).pack(anchor="w", pady=(10, 0))
         self._eq_sync_ui()
 
-    def _page_account(self, f):
+    def _page_account(self, outer):
+        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=CARD2,
+                                   scrollbar_button_hover_color=HOVER)
+        f.pack(fill="both", expand=True)
         self.heading(f, "Account").pack(fill="x")
         self.acct_card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
         self.acct_card.pack(fill="x", pady=(16, 0))
@@ -939,7 +951,7 @@ class App:
                  "The login is stored only on this PC, in your user folder, and is only sent to YouTube.")
         ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=DIM, anchor="w",
                      justify="left").pack(anchor="w")
-        self.acct_text = ctk.CTkTextbox(self.acct_form, height=110, fg_color=CARD2, text_color=FG, corner_radius=10,
+        self.acct_text = ctk.CTkTextbox(self.acct_form, height=90, fg_color=CARD2, text_color=FG, corner_radius=10,
                                         font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11),
                                         border_width=0)
         self.acct_text.pack(fill="x", pady=(12, 10))
@@ -996,8 +1008,16 @@ class App:
         self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=18)
         self.btn_shuffle.pack(side="left", padx=4)
         self.icon_btn(ctl, "prev", self.prev, size=20, color=FG).pack(side="left", padx=4)
-        self.btn_play = ctk.CTkButton(ctl, text="", image=self.icon("play", "#111111", 20), width=42, height=42,
-                                      corner_radius=21, fg_color=FG, hover_color="#d9d9de", command=self.toggle)
+        self.play_imgs = {}
+        for n in ("play", "pause"):
+            for hov, bg in ((False, FG), (True, "#ffffff")):
+                im = round_button(n, 44, bg=bg)
+                self.play_imgs[(n, hov)] = ctk.CTkImage(im, im, size=(44, 44))
+        self.btn_play = ctk.CTkLabel(ctl, text="", image=self.play_imgs[("play", False)], cursor="hand2")
+        self.btn_play.bind("<Button-1>", lambda e: self.toggle())
+        self.btn_play.bind("<Enter>", lambda e: self._play_hover(True))
+        self.btn_play.bind("<Leave>", lambda e: self._play_hover(False))
+        self._play_icon, self._play_hot = "play", False
         self.btn_play.pack(side="left", padx=8)
         self.icon_btn(ctl, "next", self.next, size=20, color=FG).pack(side="left", padx=4)
         self.btn_repeat = self.icon_btn(ctl, "repeat", self.cycle_repeat, size=18)
@@ -1745,9 +1765,13 @@ class App:
             self.t_pos.configure(text=fmt_time(self.pos))
         playing = not (s["paused"] or s["idle"])
         want = "pause" if playing or s["loading"] else "play"
-        if getattr(self, "_play_icon", None) != want:
+        if self._play_icon != want:
             self._play_icon = want
-            self.btn_play.configure(image=self.icon(want, "#111111", 20))
+            self.btn_play.configure(image=self.play_imgs[(want, self._play_hot)])
+
+    def _play_hover(self, hot):
+        self._play_hot = hot
+        self.btn_play.configure(image=self.play_imgs[(self._play_icon, hot)])
 
 
 # ---------------------------------------------------------------- startup helpers
