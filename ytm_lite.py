@@ -554,8 +554,8 @@ def parse_login(raw):
         put("cookie", txt.removeprefix("Cookie:").removeprefix("cookie:"))
     cookie = found.get("cookie", "")
     if not cookie:
-        raise ValueError("No cookie found in what you pasted. Copy a 'browse' request from music.youtube.com "
-                         "(right-click → Copy → Copy as cURL, or Copy request headers).")
+        raise ValueError("No cookie found in what you pasted. Right-click a 'player?prettyPrint=false' (or next / "
+                         "browse) line from music.youtube.com → Copy → Copy as cURL. Not 'videoplayback' lines.")
     if "__Secure-3PAPISID=" not in cookie:
         raise ValueError("That cookie isn't from a signed-in session. Make sure you're signed in on "
                          "music.youtube.com, then copy the request again.")
@@ -1053,9 +1053,9 @@ class App:
         steps = ("See your own playlists and Liked songs. Takes about a minute:\n"
                  "  1.  Open  music.youtube.com  in your browser (Chrome, Edge, Firefox…) and sign in.\n"
                  "  2.  Press  F12  to open developer tools and click the  Network  tab.\n"
-                 "  3.  Type  browse  in the Network filter box, then press  F5  to reload the page.\n"
-                 "  4.  Right-click any line that appears (e.g. browse?prettyPrint=false) → Copy → Copy as cURL\n"
-                 "        (any cURL option works; Copy request headers works too).\n"
+                 "  3.  Type  prettyPrint  in the Network filter box, then play any song or click Library / Explore.\n"
+                 "  4.  Right-click a line that appears (player?…, next?…, browse?… all work) → Copy → Copy as cURL\n"
+                 "        (bash or cmd, either works; Copy request headers works too).\n"
                  "  5.  Click in the box below, press Ctrl+V, then Connect.\n"
                  "Your login stays on this PC (in your user folder) and is only ever sent to YouTube.")
         ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=DIM, anchor="w",
@@ -1483,7 +1483,7 @@ class App:
             except Exception as e:
                 log("login check failed\n" + traceback.format_exc())
                 raise RuntimeError("YouTube didn't accept that login. Make sure you're signed in on "
-                                   "music.youtube.com, reload the page and copy a fresh 'browse' request. "
+                                   "music.youtube.com, reload the page and copy a fresh 'player' or 'browse' request. "
                                    f"({str(e).splitlines()[0][:120] if str(e) else type(e).__name__})")
             os.replace(tmp, AUTH_FILE)
             return True

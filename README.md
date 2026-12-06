@@ -12,7 +12,7 @@ Nothing else needs installing. If Windows says "Windows protected your PC", clic
 - **Search** songs, videos, **people's playlists** and **albums**, all from YouTube Music's own search.
 - **Paste any YouTube or YouTube Music link** (song, playlist, album or mix) into the search box to open it, or on the Library page to save it.
 - **Library**: save anything with right-click → *Save to library*, or the ♥ button on a playlist.
-- **Your account**: connect it to see your own playlists and Liked songs (Account page; the steps are shown in the app).
+- **Your account**: connect it to see your own playlists and Liked songs. On music.youtube.com press F12 → Network, filter `prettyPrint`, play a song, right-click a `player?…` line → Copy → Copy as cURL, and paste it on the Account page.
 - **10-band equalizer** with presets: Bass Boost, Rock, Pop, Vocal, Electronic, Hip-Hop, Jazz, Classical, Loudness, Late Night and more.
 - **System tray**: closing the window keeps the music playing next to the clock. Click the tray icon to reopen; right-click it for Play/Pause, Next, Previous or Quit. You can turn this off on the Account page.
 - **Mini player**: a small always-on-top bar (button at the bottom right, or Ctrl+M).
