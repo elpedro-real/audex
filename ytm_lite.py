@@ -57,21 +57,27 @@ FONT = "Segoe UI" if IS_WIN else ("Helvetica Neue" if IS_MAC else "DejaVu Sans")
 
 EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 EQ_LABELS = ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"]
+EQ_RANGE = 15
+# name: (10 band gains in dB, bass shelf dB, treble shelf dB)
 EQ_PRESETS = {
-    "Flat":          [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    "Bass Boost":    [6, 5, 4, 2, 0.5, 0, 0, 0, 0, 0],
-    "Bass Reducer":  [-6, -5, -4, -2, -0.5, 0, 0, 0, 0, 0],
-    "Treble Boost":  [0, 0, 0, 0, 0, 1, 2, 4, 5, 6],
-    "Vocal":         [-2, -2, -1, 1, 3, 4, 3, 1, 0, -1],
-    "Rock":          [5, 4, 3, 1, -1, -1, 1, 3, 4, 5],
-    "Pop":           [-1, 1, 3, 4, 3, 1, 0, -1, -1, -1],
-    "Electronic":    [5, 4, 1, 0, -2, 1, 0, 1, 4, 5],
-    "Hip-Hop":       [5, 4, 2, 3, -1, -1, 1, -1, 2, 3],
-    "Jazz":          [3, 2, 1, 2, -1, -1, 0, 1, 2, 3],
-    "Classical":     [4, 3, 2, 1, -1, -1, 0, 2, 3, 4],
-    "Acoustic":      [4, 4, 3, 1, 2, 2, 3, 3, 3, 2],
-    "Loudness":      [5, 3, 0, 0, -1, 0, -1, -3, 4, 2],
-    "Late Night":    [3, 2, 1, 0, -1, -1, 0, 1, 2, 1],
+    "Flat":          ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, 0),
+    "Bass Boost":    ([6, 7, 6, 3, 0.5, 0, 0, 0, 0, 0], 5, 0),
+    "Bass Boost+":   ([9, 10, 8, 4, 0, -1, 0, 0, 1, 1], 8, 1),
+    "Sub Bass":      ([12, 10, 5, 1, 0, 0, 0, 0, 0, 0], 4, 0),
+    "Bass Reducer":  ([-8, -7, -5, -2, -0.5, 0, 0, 0, 0, 0], 0, 0),
+    "Treble Boost":  ([0, 0, 0, 0, 0, 1, 3, 5, 7, 8], 0, 2),
+    "Vocal":         ([-3, -3, -2, 1, 4, 5, 4, 2, 0, -1], 0, 0),
+    "Rock":          ([6, 5, 3, 1, -1, -1, 1, 3, 5, 6], 2, 1),
+    "Pop":           ([-1, 2, 4, 5, 3, 0, -1, -1, 0, 1], 1, 1),
+    "Electronic":    ([7, 6, 2, 0, -2, 1, 0, 2, 5, 6], 3, 1),
+    "Hip-Hop":       ([7, 6, 3, 3, -1, -1, 1, -1, 2, 3], 4, 0),
+    "Jazz":          ([3, 2, 1, 2, -1, -1, 0, 1, 2, 3], 0, 1),
+    "Classical":     ([4, 3, 2, 1, -1, -1, 0, 2, 3, 4], 0, 0),
+    "Acoustic":      ([4, 4, 3, 1, 2, 2, 3, 3, 3, 2], 0, 0),
+    "Loudness":      ([7, 5, 1, 0, -2, -1, 0, 2, 5, 6], 3, 2),
+    "Car":           ([6, 5, 3, 0, -1, 0, 1, 2, 3, 3], 4, 1),
+    "Headphones":    ([4, 3, 1, 0, -1, 0, 1, 2, 3, 2], 2, 0),
+    "Late Night":    ([2, 2, 1, 0, 0, 0, 0, 0, 0, -1], 1, -2),
 }
 
 
@@ -397,13 +403,27 @@ class Engine(threading.Thread):
             self.mpv.quit()
 
 
-def eq_filter(gains, enabled=True):
-    if not enabled or all(abs(g) < 0.05 for g in gains):
+def eq_filter(gains, enabled=True, bass=0.0, treble=0.0, preamp=0.0):
+    """Builds the mpv/ffmpeg audio filter chain:
+    preamp -> bass shelf -> 10 peaking bands -> treble shelf -> limiter (catches peaks, no distortion)."""
+    if not enabled:
         return ""
-    parts = [f"equalizer=f={f}:width_type=o:width=1:g={g:.1f}" for f, g in zip(EQ_FREQS, gains) if abs(g) >= 0.05]
-    pre = -max(0.0, max(gains)) * 0.6  # head-room so boosts don't clip
-    if pre < -0.05:
-        parts.insert(0, f"volume={pre:.1f}dB")
+    gains = [float(g) for g in gains]
+    if all(abs(g) < 0.05 for g in gains) and abs(bass) < 0.05 and abs(treble) < 0.05 and abs(preamp) < 0.05:
+        return ""
+    # some head-room for the biggest boost; the limiter handles whatever is left
+    boost = max(0.0, max(gains), bass + max(0.0, max(gains[:3])) * 0.5, treble)
+    pre = preamp - boost * 0.3
+    parts = []
+    if abs(pre) >= 0.05:
+        parts.append(f"volume={pre:.1f}dB")
+    if abs(bass) >= 0.05:
+        parts.append(f"bass=g={bass:.1f}:f=105:width_type=q:w=0.7")
+    parts += [f"equalizer=f={f}:width_type=o:width=1:g={g:.1f}" for f, g in zip(EQ_FREQS, gains) if abs(g) >= 0.05]
+    if abs(treble) >= 0.05:
+        parts.append(f"treble=g={treble:.1f}:f=5500:width_type=q:w=0.7")
+    if boost > 0 or preamp > 0:
+        parts.append("alimiter=limit=0.97:attack=4:release=60:level=0")
     return "@eq:lavfi=[" + ",".join(parts) + "]"
 
 
@@ -979,14 +999,36 @@ class App:
             bands.grid_columnconfigure(i, weight=1)
             v = ctk.CTkLabel(bands, text="", font=self.f_small, text_color=DIM)
             v.grid(row=0, column=i, pady=(0, 4))
-            s = ctk.CTkSlider(bands, from_=-12, to=12, number_of_steps=48, orientation="vertical", height=210,
+            s = ctk.CTkSlider(bands, from_=-EQ_RANGE, to=EQ_RANGE, number_of_steps=EQ_RANGE * 4,
+                              orientation="vertical", height=200,
                               width=18, progress_color=ACCENT, button_color=FG, button_hover_color="white",
                               fg_color=CARD2, command=lambda val, i=i: self._eq_slider(i, val))
             s.grid(row=1, column=i)
             ctk.CTkLabel(bands, text=lab, font=self.f_small, text_color=FAINT).grid(row=2, column=i, pady=(6, 0))
             self.eq_sliders.append(s)
             self.eq_vals.append(v)
-        ctk.CTkLabel(f, text="Frequencies in Hz, values in dB. Head-room is added automatically so boosts don't distort.",
+        knobs = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
+        knobs.pack(fill="x", pady=(14, 0))
+        self.eq_knobs = {}
+        for col, (key, label, lo, hi, hint) in enumerate((
+                ("eq_bass", "Bass boost", 0, 15, "deep low-shelf"),
+                ("eq_treble", "Treble", -12, 12, "air & clarity"),
+                ("eq_preamp", "Preamp", -12, 12, "overall level"))):
+            knobs.grid_columnconfigure(col, weight=1, uniform="k")
+            box = ctk.CTkFrame(knobs, fg_color="transparent")
+            box.grid(row=0, column=col, sticky="ew", padx=20, pady=14)
+            top = ctk.CTkFrame(box, fg_color="transparent")
+            top.pack(fill="x")
+            ctk.CTkLabel(top, text=label, font=self.f_bold, text_color=FG).pack(side="left")
+            ctk.CTkLabel(top, text="  " + hint, font=self.f_small, text_color=FAINT).pack(side="left")
+            val = ctk.CTkLabel(top, text="", font=self.f_bold, text_color=ACCENT)
+            val.pack(side="right")
+            sl = ctk.CTkSlider(box, from_=lo, to=hi, number_of_steps=(hi - lo) * 2, height=16, progress_color=ACCENT,
+                               button_color=FG, button_hover_color="white", fg_color=CARD2,
+                               command=lambda v, k=key: self._eq_knob(k, v))
+            sl.pack(fill="x", pady=(6, 0))
+            self.eq_knobs[key] = (sl, val)
+        ctk.CTkLabel(f, text="Bands in Hz, values in dB. A built-in limiter stops loud boosts from distorting.",
                      font=self.f_small, text_color=FAINT).pack(anchor="w", pady=(10, 0))
         self._eq_sync_ui()
 
@@ -1483,19 +1525,31 @@ class App:
         for s, v, g in zip(self.eq_sliders, self.eq_vals, self.s["eq_gains"]):
             s.set(g)
             v.configure(text=f"{g:+.1f}" if abs(g) >= 0.05 else "0")
+        for key, (sl, val) in self.eq_knobs.items():
+            sl.set(self.s[key])
+            val.configure(text=f"{self.s[key]:+.1f} dB" if abs(self.s[key]) >= 0.05 else "0 dB")
         self.eq_preset.set(self.s.get("eq_preset", "Flat"))
 
-    def _eq_slider(self, i, val):
-        g = self.s["eq_gains"][i] = round(float(val), 1)
-        self.eq_vals[i].configure(text=f"{g:+.1f}" if abs(g) >= 0.05 else "0")
-        self.s["eq_preset"] = "Custom"
-        self.eq_preset.set("Custom")
+    def _eq_changed(self, custom=True):
+        if custom:
+            self.s["eq_preset"] = "Custom"
+            self.eq_preset.set("Custom")
         if not self.s["eq_enabled"]:
             self.s["eq_enabled"] = True
             self.eq_switch.select()
         if self._eq_job:
             self.root.after_cancel(self._eq_job)
-        self._eq_job = self.root.after(180, self.apply_eq)
+        self._eq_job = self.root.after(150, self.apply_eq)
+
+    def _eq_slider(self, i, val):
+        g = self.s["eq_gains"][i] = round(float(val), 1)
+        self.eq_vals[i].configure(text=f"{g:+.1f}" if abs(g) >= 0.05 else "0")
+        self._eq_changed()
+
+    def _eq_knob(self, key, val):
+        v = self.s[key] = round(float(val), 1)
+        self.eq_knobs[key][1].configure(text=f"{v:+.1f} dB" if abs(v) >= 0.05 else "0 dB")
+        self._eq_changed(custom=key != "eq_preamp")
 
     def _eq_toggle(self):
         self.s["eq_enabled"] = bool(self.eq_switch.get())
@@ -1504,7 +1558,9 @@ class App:
     def apply_preset(self, name):
         if name == "Custom":
             return
-        self.s["eq_gains"] = [float(x) for x in EQ_PRESETS[name]]
+        bands, bass, treble = EQ_PRESETS[name]
+        self.s["eq_gains"] = [float(x) for x in bands]
+        self.s["eq_bass"], self.s["eq_treble"] = float(bass), float(treble)
         self.s["eq_preset"] = name
         if name != "Flat" and not self.s["eq_enabled"]:
             self.s["eq_enabled"] = True
@@ -1515,7 +1571,8 @@ class App:
     def apply_eq(self):
         self._eq_job = None
         if self.engine:
-            self.engine.send("af", eq_filter(self.s["eq_gains"], self.s["eq_enabled"]))
+            self.engine.send("af", eq_filter(self.s["eq_gains"], self.s["eq_enabled"], self.s["eq_bass"],
+                                             self.s["eq_treble"], self.s["eq_preamp"]))
         self.save_settings()
 
     # ------------------------------------------------ queue & playback
@@ -1859,6 +1916,7 @@ class App:
 
 # ---------------------------------------------------------------- startup helpers
 DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_preset": "Flat", "saved": [],
+            "eq_bass": 0.0, "eq_treble": 0.0, "eq_preamp": 0.0,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -1870,8 +1928,16 @@ def load_settings():
             s.update(json.load(f))
     except (OSError, ValueError):
         pass
-    if not isinstance(s.get("eq_gains"), list) or len(s["eq_gains"]) != 10:
+    try:
+        s["eq_gains"] = [max(-EQ_RANGE, min(EQ_RANGE, float(g))) for g in s["eq_gains"]][:10]
+        assert len(s["eq_gains"]) == 10
+    except Exception:
         s["eq_gains"] = [0.0] * 10
+    for key, lo, hi in (("eq_bass", 0, 15), ("eq_treble", -12, 12), ("eq_preamp", -12, 12)):
+        try:
+            s[key] = max(lo, min(hi, float(s.get(key) or 0)))
+        except (TypeError, ValueError):
+            s[key] = 0.0
     s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
     if s.get("repeat") not in ("off", "all", "one"):
         s["repeat"] = "off"
@@ -1953,11 +2019,20 @@ def selftest():
     try:
         mpv = MPV()
         log(f"mpv IPC: OK, {mpv.get('mpv-version')}")
-        f = eq_filter([float(x) for x in EQ_PRESETS["Rock"]])
+        bands, bass, treble = EQ_PRESETS["Bass Boost+"]
+        f = eq_filter(bands, True, bass, treble, 3)
         mpv.request("set_property", "af", f)
         got = mpv.get("af")
-        log(f"equalizer: {'OK' if got else 'FAIL'}  af={got}")
+        log(f"equalizer set via IPC: {'OK' if got else 'FAIL'}")
         ok = ok and bool(got)
+        # render a test tone through the full filter chain to prove ffmpeg accepts every filter
+        r = subprocess.run([find_exe("mpv"), "--no-config", "--ao=null", "--no-video", "--msg-level=all=warn",
+                            f"--af={f}", "av://lavfi:sine=frequency=60:duration=1"],
+                           capture_output=True, text=True, timeout=60,
+                           creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+        bad = r.returncode != 0 or "rror" in (r.stdout + r.stderr) or "Disabling filter" in (r.stdout + r.stderr)
+        log(f"equalizer render: {'FAIL' if bad else 'OK'} rc={r.returncode} {(r.stdout + r.stderr).strip()[:400]}")
+        ok = ok and not bad
     except Exception:
         ok = False
         log("mpv IPC: FAIL\n" + traceback.format_exc())
@@ -2014,7 +2089,7 @@ def screenshot_tour(outdir):
         (4000, lambda: shot("playing")),
         (100, lambda: app.show("library")),
         (1500, lambda: shot("library")),
-        (100, lambda: (app.show("eq"), app.apply_preset("Rock"))),
+        (100, lambda: (app.show("eq"), app.apply_preset("Bass Boost+"))),
         (1500, lambda: shot("equalizer")),
         (100, lambda: app.show("account")),
         (1000, lambda: shot("account")),
