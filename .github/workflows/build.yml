@@ -24,6 +24,25 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./build_windows.ps1 -CI
 
+      - name: Self-test the built exe
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $exe = "dist\YTM Lite\YTM Lite.exe"
+          $p = Start-Process $exe -ArgumentList "--selftest" -PassThru -Wait
+          Write-Host "---- ytm_lite.log ----"
+          Get-Content "dist\YTM Lite\ytm_lite.log" -ErrorAction SilentlyContinue
+          Write-Host "---- mpv.log (last 40 lines) ----"
+          Get-Content "dist\YTM Lite\mpv.log" -Tail 40 -ErrorAction SilentlyContinue
+          Remove-Item "dist\YTM Lite\*.log" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
+
+      - name: Re-zip without logs
+        shell: pwsh
+        run: |
+          Remove-Item YTM-Lite-Windows.zip
+          Compress-Archive -Path "dist\YTM Lite" -DestinationPath YTM-Lite-Windows.zip
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:

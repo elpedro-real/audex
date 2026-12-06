@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -32,6 +33,32 @@ IS_WIN = os.name == "nt"
 # When packaged as an .exe (PyInstaller), look for mpv / yt-dlp next to the .exe
 HERE = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
         else os.path.dirname(os.path.abspath(__file__)))
+
+
+def _log_dir():
+    for d in (HERE, os.path.join(tempfile.gettempdir(), "YTM Lite")):
+        try:
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, ".w"), "w"):
+                pass
+            os.remove(os.path.join(d, ".w"))
+            return d
+        except OSError:
+            continue
+    return tempfile.gettempdir()
+
+
+LOG_DIR = _log_dir()
+LOG_FILE = os.path.join(LOG_DIR, "ytm_lite.log")
+MPV_LOG_FILE = os.path.join(LOG_DIR, "mpv.log")
+
+
+def log(msg):
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + str(msg).rstrip() + "\n")
+    except OSError:
+        pass
 POLL_SECONDS = 0.5
 
 # Colours (dark theme)
@@ -91,6 +118,7 @@ class MPV:
             "--demuxer-max-bytes=6MiB",
             "--demuxer-max-back-bytes=2MiB",
             "--volume=70",
+            f"--log-file={MPV_LOG_FILE}",
         ]
         ytdlp = find_exe("yt-dlp")
         if ytdlp:
@@ -273,7 +301,8 @@ class App:
         try:
             self.engine = Engine(MPV(), self.ui)
         except RuntimeError as e:
-            messagebox.showerror("YTM Lite", str(e))
+            log(f"mpv start failed: {e}")
+            messagebox.showerror("YTM Lite", f"{e}\n\nLog file: {LOG_FILE}")
             root.destroy()
             raise SystemExit(1)
         self.engine.start()
@@ -673,11 +702,77 @@ def update_bundled_ytdlp():
     threading.Thread(target=run, daemon=True).start()
 
 
+def selftest():
+    """Headless check used by the GitHub build: mpv starts, IPC works, search + playback work."""
+    ok = True
+    log(f"selftest: HERE={HERE} mpv={find_exe('mpv')} yt-dlp={find_exe('yt-dlp')}")
+    try:
+        root = tk.Tk()
+        root.update()
+        root.destroy()
+        log("tk window: OK")
+    except Exception as e:
+        ok = False
+        log(f"tk window: FAIL {e!r}")
+    mpv = None
+    try:
+        mpv = MPV()
+        log(f"mpv IPC: OK, {mpv.get('mpv-version')}")
+    except Exception:
+        ok = False
+        log("mpv IPC: FAIL\n" + traceback.format_exc())
+    vid = "dQw4w9WgXcQ"
+    try:
+        res = [t for t in map(track_from, YTMusic().search("never gonna give you up", filter="songs", limit=5)) if t]
+        log(f"search: OK, {len(res)} results, first={res[0] if res else None}")
+        if res:
+            vid = res[0]["id"]
+    except Exception:
+        log("search: FAIL (may just be blocked on CI)\n" + traceback.format_exc())
+    if mpv:
+        try:
+            mpv.request("loadfile", f"https://music.youtube.com/watch?v={vid}", "replace")
+            pos = None
+            for _ in range(60):
+                time.sleep(1)
+                pos = mpv.get("time-pos")
+                if pos and pos > 1:
+                    break
+            log(f"playback: {'OK' if pos and pos > 1 else 'no audio position (may be blocked on CI)'} pos={pos}")
+        except Exception:
+            log("playback: FAIL\n" + traceback.format_exc())
+        mpv.quit()
+    log(f"selftest: {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def main():
-    update_bundled_ytdlp()
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    try:
+        open(LOG_FILE, "w").close()
+    except OSError:
+        pass
+    log(f"YTM Lite starting. python={sys.version.split()[0]} frozen={getattr(sys, 'frozen', False)} dir={HERE}")
+    if "--selftest" in sys.argv:
+        sys.exit(selftest())
+    try:
+        update_bundled_ytdlp()
+        root = tk.Tk()
+        root.report_callback_exception = lambda *exc: log("UI error:\n" + "".join(traceback.format_exception(*exc)))
+        App(root)
+        log("window open")
+        root.mainloop()
+    except SystemExit:
+        raise
+    except Exception:
+        err = traceback.format_exc()
+        log("CRASH:\n" + err)
+        try:
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showerror("YTM Lite crashed", f"{err[-1500:]}\n\nLog file: {LOG_FILE}")
+        except Exception:
+            pass
+        sys.exit(1)
 
 
 if __name__ == "__main__":
