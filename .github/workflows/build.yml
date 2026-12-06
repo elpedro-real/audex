@@ -1,0 +1,42 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:   # lets you re-run it from the Actions tab (e.g. to pick up a newer mpv)
+
+permissions:
+  contents: write      # needed to publish the release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build YTM Lite.exe (+ mpv, yt-dlp)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./build_windows.ps1 -CI
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTM-Lite-Windows
+          path: YTM-Lite-Windows.zip
+
+      - name: Publish "latest" release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest YTM-Lite-Windows.zip \
+            --title "YTM Lite (latest build)" \
+            --notes "Download **YTM-Lite-Windows.zip**, unzip it anywhere, and run **YTM Lite.exe**. Nothing else to install. Built from ${GITHUB_SHA::7}." \
+            --target "$GITHUB_SHA"

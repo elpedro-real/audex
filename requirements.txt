@@ -1,0 +1,2 @@
+ytmusicapi>=1.7
+yt-dlp
