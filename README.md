@@ -2,6 +2,14 @@
 
 A lightweight desktop player for **YouTube Music**. It's a native app, not a browser tab, so it uses a fraction of the RAM.
 
+
+## What's new
+- **9 themes** (Neon, Synthwave, Crimson, Aurora, Matrix, Sunset, Ocean, OLED, Frost light) – Settings → Theme, switches instantly without stopping the music.
+- **Now Playing screen** with a big cover, blurred colour backdrop and a **real live spectrum visualizer**.
+- **Pro equalizer**: drag the points on the curve, live spectrum behind it, bass/treble shelves, preamp, stereo width, volume leveler, headphone crossfeed, save your own presets.
+- **Overlay**: a floating always-on-top mini player (Overlay button, Ctrl+M, tray menu or **Ctrl+Shift+O from anywhere**). Drag it, scroll to change volume, right-click for opacity.
+- **Global hotkeys**: Ctrl+Shift+Space play/pause, Ctrl+Shift+→/← next/previous, and keyboard media keys.
+
 ## Download (Windows)
 
 Go to the **[latest release](../../releases/tag/latest)**, download **YTM-Lite-Windows.zip**, unzip it and run **YTM Lite.exe**.

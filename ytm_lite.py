@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
-YTM Lite - a lightweight YouTube Music player.
+YTM Lite - a lightweight, good-looking YouTube Music player.
 
 * Search, playlists, albums and links come from YouTube Music itself (ytmusicapi).
 * Audio is played by mpv (audio only, small buffers) -> low RAM, no browser.
-* UI: CustomTkinter. Closing the window keeps it running in the system tray.
+* Real spectrum visualizer + parametric equalizer done with ffmpeg filters inside mpv.
+* UI: CustomTkinter + Canvas, 9 themes, floating always-on-top overlay, tray, global hotkeys.
 
-Requirements (when running from source): Python 3.9+, mpv,
-    pip install -r requirements.txt
+Run from source: Python 3.9+, mpv, then  pip install -r requirements.txt
 """
+import cmath
 import io
 import json
+import math
 import os
 import queue
 import random
@@ -29,7 +31,7 @@ from tkinter import ttk
 
 import customtkinter as ctk
 import requests
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageTk
 from ytmusicapi import YTMusic
 import ytmusicapi
 
@@ -37,24 +39,39 @@ APP = "YTM Lite"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)
-# When packaged as an .exe, mpv / yt-dlp sit next to the .exe
 HERE = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
 POLL_SECONDS = 0.5
 INSTANCE_PORT = 47813
 
-# ---------------------------------------------------------------- theme
-BG = "#0e0e10"
-SIDEBAR = "#131316"
-CARD = "#18181c"
-CARD2 = "#202026"
-HOVER = "#2a2a31"
-FG = "#f4f4f5"
-DIM = "#9b9ba6"
-FAINT = "#5c5c66"
-ACCENT = "#ff2e55"
-ACCENT_H = "#ff5574"
 FONT = "Segoe UI" if IS_WIN else ("Helvetica Neue" if IS_MAC else "DejaVu Sans")
+HEAD = "Bahnschrift" if IS_WIN else FONT  # futuristic DIN-style font that ships with Windows 10/11
 
+# ---------------------------------------------------------------- themes
+THEMES = {
+    "Neon": dict(bg="#07080d", side="#0a0c13", card="#0f121b", card2="#171b28", hover="#20263a", fg="#eef1ff",
+                 dim="#8a92b2", faint="#4d5472", accent="#00e5ff", accent2="#a855ff", on_accent="#03141b"),
+    "Synthwave": dict(bg="#0c0614", side="#100819", card="#160c22", card2="#21132f", hover="#2d1a42",
+                      fg="#fbefff", dim="#ab93c4", faint="#5f4b78", accent="#ff3ea5", accent2="#ffb13b",
+                      on_accent="#1a0010"),
+    "Crimson": dict(bg="#0b0b0d", side="#101013", card="#151519", card2="#1d1d23", hover="#28282f", fg="#f4f4f5",
+                    dim="#9b9ba6", faint="#5c5c66", accent="#ff2e55", accent2="#ff8a3d", on_accent="#ffffff"),
+    "Aurora": dict(bg="#050d0f", side="#071315", card="#0b1a1d", card2="#102427", hover="#173337", fg="#e8fffb",
+                   dim="#86b3ad", faint="#45645f", accent="#3dffb0", accent2="#2f8bff", on_accent="#002a1c"),
+    "Matrix": dict(bg="#020703", side="#040b05", card="#071109", card2="#0c1a0f", hover="#122617", fg="#d9ffe0",
+                   dim="#6fae7c", faint="#3a5e42", accent="#39ff6a", accent2="#00b894", on_accent="#00170a"),
+    "Sunset": dict(bg="#0e0808", side="#140b0b", card="#1b0f0f", card2="#261616", hover="#341d1d", fg="#fff1e8",
+                   dim="#c49a8a", faint="#6e4d45", accent="#ffb547", accent2="#ff4f6d", on_accent="#2a1400"),
+    "Ocean": dict(bg="#050a14", side="#08101d", card="#0c1627", card2="#122036", hover="#1a2c48", fg="#e9f2ff",
+                  dim="#87a0c4", faint="#445a7a", accent="#4da3ff", accent2="#00e0c6", on_accent="#03162d"),
+    "OLED": dict(bg="#000000", side="#000000", card="#0a0a0a", card2="#151515", hover="#202020", fg="#ffffff",
+                 dim="#9a9a9a", faint="#555555", accent="#ffffff", accent2="#8c8c8c", on_accent="#000000"),
+    "Frost": dict(bg="#eef2f8", side="#e3e8f1", card="#ffffff", card2="#eef1f7", hover="#e1e7f1", fg="#11151f",
+                  dim="#5d6680", faint="#9aa3b8", accent="#3a6bff", accent2="#00b8ff", on_accent="#ffffff",
+                  light=True),
+}
+T = dict(THEMES["Neon"])
+
+# ---------------------------------------------------------------- equalizer data
 EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 EQ_LABELS = ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"]
 EQ_RANGE = 15
@@ -79,6 +96,7 @@ EQ_PRESETS = {
     "Headphones":    ([4, 3, 1, 0, -1, 0, 1, 2, 3, 2], 2, 0),
     "Late Night":    ([2, 2, 1, 0, 0, 0, 0, 0, 0, -1], 1, -2),
 }
+BASS_F, BASS_Q, TREBLE_F, TREBLE_Q = 105, 0.7, 5500, 0.7
 
 
 # ---------------------------------------------------------------- paths / logging
@@ -137,7 +155,36 @@ def find_exe(name):
     return None
 
 
-# ---------------------------------------------------------------- icons (drawn, no image files needed)
+# ---------------------------------------------------------------- colour + image helpers
+def rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def mix(a, b, t):
+    """Blend colour a towards b by t (0..1)."""
+    ra, rb = rgb(a), rgb(b)
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(ra, rb))
+
+
+def gradient(w, h, c1, c2, vertical=False):
+    line = Image.new("RGB", (256, 1))
+    a, b = rgb(c1), rgb(c2)
+    for x in range(256):
+        line.putpixel((x, 0), tuple(round(a[i] + (b[i] - a[i]) * x / 255) for i in range(3)))
+    if vertical:
+        return line.resize((256, 1)).rotate(-90, expand=True).resize((w, h), Image.BILINEAR)
+    return line.resize((w, h), Image.BILINEAR)
+
+
+def rounded(im, radius):
+    im = im.convert("RGBA")
+    mask = Image.new("L", im.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, im.size[0] - 1, im.size[1] - 1], radius=radius, fill=255)
+    im.putalpha(mask)
+    return im
+
+
 def draw_icon(name, color, size=24, scale=2):
     S = size * 4
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
@@ -152,10 +199,10 @@ def draw_icon(name, color, size=24, scale=2):
         return [P(x0, y0), P(x1, y1)]
 
     if name == "play":
-        d.polygon([P(.32, .2), P(.32, .8), P(.8, .5)], fill=c)
+        d.polygon([P(.34, .2), P(.34, .8), P(.82, .5)], fill=c)
     elif name == "pause":
-        d.rounded_rectangle(box(.26, .2, .42, .8), radius=S * .04, fill=c)
-        d.rounded_rectangle(box(.58, .2, .74, .8), radius=S * .04, fill=c)
+        d.rounded_rectangle(box(.27, .2, .42, .8), radius=S * .04, fill=c)
+        d.rounded_rectangle(box(.58, .2, .73, .8), radius=S * .04, fill=c)
     elif name == "next":
         d.polygon([P(.2, .22), P(.2, .78), P(.62, .5)], fill=c)
         d.rounded_rectangle(box(.66, .22, .78, .78), radius=S * .03, fill=c)
@@ -199,9 +246,18 @@ def draw_icon(name, color, size=24, scale=2):
     elif name == "account":
         d.ellipse(box(.34, .12, .66, .44), outline=c, width=w)
         d.arc(box(.16, .52, .84, 1.16), 180, 360, fill=c, width=w)
-    elif name == "mini":
-        d.rounded_rectangle(box(.1, .2, .9, .8), radius=S * .08, outline=c, width=w)
-        d.rounded_rectangle(box(.48, .48, .8, .72), radius=S * .04, fill=c)
+    elif name == "settings":
+        d.ellipse(box(.3, .3, .7, .7), outline=c, width=w)
+        for k in range(8):
+            a = k * math.pi / 4
+            d.line([P(.5 + .28 * math.cos(a), .5 + .28 * math.sin(a)), P(.5 + .42 * math.cos(a), .5 + .42 * math.sin(a))],
+                   fill=c, width=int(w * 1.4))
+    elif name == "overlay":
+        d.rounded_rectangle(box(.08, .2, .92, .8), radius=S * .08, outline=c, width=w)
+        d.rounded_rectangle(box(.44, .46, .84, .72), radius=S * .05, fill=c)
+    elif name == "now":
+        for x, h in ((.2, .45), (.36, .75), (.52, .55), (.68, .85), (.84, .4)):
+            d.rounded_rectangle(box(x - .06, .5 - h / 2, x + .06, .5 + h / 2), radius=S * .05, fill=c)
     elif name == "note":
         d.ellipse(box(.22, .58, .5, .82), fill=c)
         d.line([P(.47, .7), P(.47, .18)], fill=c, width=w)
@@ -215,41 +271,112 @@ def draw_icon(name, color, size=24, scale=2):
         d.ellipse(box(.12, .18, .52, .56), fill=c)
         d.ellipse(box(.48, .18, .88, .56), fill=c)
         d.polygon([P(.14, .44), P(.86, .44), P(.5, .86)], fill=c)
+    elif name == "close":
+        d.line([P(.25, .25), P(.75, .75)], fill=c, width=w)
+        d.line([P(.25, .75), P(.75, .25)], fill=c, width=w)
+    elif name == "expand":
+        d.line([P(.2, .45), P(.2, .2), P(.45, .2)], fill=c, width=w, joint="curve")
+        d.line([P(.55, .8), P(.8, .8), P(.8, .55)], fill=c, width=w, joint="curve")
+        d.line([P(.22, .22), P(.45, .45)], fill=c, width=w)
+        d.line([P(.78, .78), P(.55, .55)], fill=c, width=w)
+    elif name == "save":
+        d.rounded_rectangle(box(.16, .14, .84, .86), radius=S * .08, outline=c, width=w)
+        d.rectangle(box(.32, .14, .68, .38), fill=c)
+    elif name == "trash":
+        d.line([P(.18, .26), P(.82, .26)], fill=c, width=w)
+        d.line([P(.4, .16), P(.6, .16)], fill=c, width=w)
+        d.rounded_rectangle(box(.26, .3, .74, .86), radius=S * .06, outline=c, width=w)
     return im.resize((size * scale, size * scale), Image.LANCZOS)
 
 
-def round_button(name, size=44, bg=FG, fg="#111111", scale=2):
-    S = size * 4
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(im).ellipse([0, 0, S - 1, S - 1], fill=bg)
-    ic = draw_icon(name, fg, size=int(size * 0.5), scale=4)
-    im.paste(ic, ((S - ic.width) // 2, (S - ic.height) // 2), ic)
-    return im.resize((size * scale, size * scale), Image.LANCZOS)
+def glow_button(name, size, c1, c2, icon_color, glow=True, scale=2):
+    """Gradient circle with a soft glow and an icon. Returns (image, total_size)."""
+    pad = int(size * 0.32) if glow else 0
+    total = size + 2 * pad
+    S = 4
+    im = Image.new("RGBA", (total * S, total * S), (0, 0, 0, 0))
+    if glow:
+        g = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        ImageDraw.Draw(g).ellipse([pad * S * .7, pad * S * .7, (total - pad * .7) * S, (total - pad * .7) * S],
+                                  fill=rgb(c1) + (120,))
+        im = Image.alpha_composite(im, g.filter(ImageFilter.GaussianBlur(pad * S * 0.45)))
+    circ = gradient(size * S, size * S, c1, c2).rotate(-35, resample=Image.BICUBIC, expand=False)
+    mask = Image.new("L", (size * S, size * S), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, size * S - 1, size * S - 1], fill=255)
+    im.paste(circ, (pad * S, pad * S), mask)
+    ic = draw_icon(name, icon_color, size=int(size * 0.46), scale=S)
+    im.alpha_composite(ic, ((total * S - ic.width) // 2, (total * S - ic.height) // 2))
+    return im.resize((total * scale, total * scale), Image.LANCZOS), total
 
 
-def app_icon(size=256):
+def app_icon(size=256, c1="#00e5ff", c2="#a855ff"):
     S = size * 4
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    base = gradient(S, S, c1, c2).rotate(-45, resample=Image.BICUBIC)
+    im = rounded(base, int(S * .24))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle([0, 0, S - 1, S - 1], radius=S * .24, fill=ACCENT)
-    d.ellipse([S * .2, S * .2, S * .8, S * .8], outline="white", width=int(S * .06))
-    d.polygon([(S * .43, S * .36), (S * .43, S * .64), (S * .65, S * .5)], fill="white")
+    for i, h in enumerate((.32, .56, .78, .5, .3)):
+        x = S * (.22 + i * .14)
+        d.rounded_rectangle([x - S * .045, S * (.5 - h / 2), x + S * .045, S * (.5 + h / 2)], radius=S * .045,
+                            fill="white")
     return im.resize((size, size), Image.LANCZOS)
 
 
-def rounded(im, radius):
-    im = im.convert("RGBA")
-    mask = Image.new("L", im.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, im.size[0] - 1, im.size[1] - 1], radius=radius, fill=255)
-    im.putalpha(mask)
-    return im
-
-
 def placeholder_cover(px):
-    im = Image.new("RGBA", (px, px), CARD2)
-    note = draw_icon("note", FAINT, size=px // 4, scale=2)
-    im.paste(note, ((px - note.width) // 2, (px - note.height) // 2), note)
+    im = gradient(px, px, mix(T["card2"], T["accent"], .18), mix(T["card2"], T["accent2"], .18)).convert("RGBA")
+    note = draw_icon("note", mix(T["card2"], T["fg"], .35), size=px // 4, scale=2)
+    im.alpha_composite(note, ((px - note.width) // 2, (px - note.height) // 2))
     return rounded(im, px // 8)
+
+
+def hires(url, px=544):
+    """Bigger version of a YouTube Music thumbnail URL."""
+    if not url:
+        return url
+    if "googleusercontent.com" in url or "ggpht.com" in url:
+        return re.sub(r"=w\d+-h\d+.*$", f"=w{px}-h{px}-l90-rj", url)
+    if "i.ytimg.com" in url:
+        return re.sub(r"/(default|mqdefault|sddefault|hq\d*default)\.jpg.*$", "/hqdefault.jpg", url)
+    return url
+
+
+# ---------------------------------------------------------------- filter maths (for the EQ curve)
+def _peaking(f0, g, fs, bw=1.0):
+    A = 10 ** (g / 40)
+    w0 = 2 * math.pi * f0 / fs
+    al = math.sin(w0) * math.sinh(math.log(2) / 2 * bw * w0 / math.sin(w0))
+    c = math.cos(w0)
+    return (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A)
+
+
+def _shelf(f0, g, q, fs, high):
+    A = 10 ** (g / 40)
+    w0 = 2 * math.pi * f0 / fs
+    al = math.sin(w0) / (2 * q)
+    c = math.cos(w0)
+    sa = 2 * math.sqrt(A) * al
+    if not high:
+        return (A * ((A + 1) - (A - 1) * c + sa), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sa),
+                (A + 1) + (A - 1) * c + sa, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sa)
+    return (A * ((A + 1) + (A - 1) * c + sa), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sa),
+            (A + 1) - (A - 1) * c + sa, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sa)
+
+
+def eq_response(freqs, gains, bass=0.0, treble=0.0, fs=48000):
+    """dB response of the whole EQ at the given frequencies (same filters ffmpeg runs)."""
+    filt = [_peaking(f, g, fs) for f, g in zip(EQ_FREQS, gains) if abs(g) >= 0.05]
+    if abs(bass) >= 0.05:
+        filt.append(_shelf(BASS_F, bass, BASS_Q, fs, False))
+    if abs(treble) >= 0.05:
+        filt.append(_shelf(TREBLE_F, treble, TREBLE_Q, fs, True))
+    out = []
+    for f in freqs:
+        z1 = cmath.exp(-1j * 2 * math.pi * f / fs)
+        z2 = z1 * z1
+        db = 0.0
+        for b0, b1, b2, a0, a1, a2 in filt:
+            db += 20 * math.log10(max(1e-9, abs((b0 + b1 * z1 + b2 * z2) / (a0 + a1 * z1 + a2 * z2))))
+        out.append(db)
+    return out
 
 
 # ---------------------------------------------------------------- mpv
@@ -264,20 +391,29 @@ class MPV:
                 "on your PATH, or put mpv.exe in the same folder as this program.")
         tag = f"ytmlite-{os.getpid()}"
         self.path = rf"\\.\pipe\{tag}" if IS_WIN else os.path.join(tempfile.gettempdir(), tag + ".sock")
-        args = [mpv, "--idle=yes", "--no-config", "--no-video", "--no-terminal", "--audio-display=no",
+        base = [mpv, "--idle=yes", "--no-config", "--no-video", "--no-terminal", "--audio-display=no",
                 f"--input-ipc-server={self.path}", "--ytdl=yes", "--ytdl-format=bestaudio/best",
                 "--cache=yes", "--demuxer-max-bytes=6MiB", "--demuxer-max-back-bytes=2MiB",
                 "--volume=70", "--audio-client-name=YTM Lite", f"--log-file={MPV_LOG_FILE}"]
         ytdlp = find_exe("yt-dlp")
         if ytdlp:
-            args.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp}")
-        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL,
-                                     creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+            base.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp}")
         self._buf = b""
         self._rid = 0
         self.last_error = None
-        self._connect()
+        # media keys are handled by YTM Lite itself (so Next/Previous work); older mpv lacks the option
+        for extra in (["--media-controls=no"], []):
+            self.proc = subprocess.Popen(base + extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL,
+                                         creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+            try:
+                self._connect()
+                return
+            except RuntimeError:
+                if self.proc.poll() is None:
+                    raise
+                log(f"mpv exited with {extra}, retrying without")
+        raise RuntimeError("Could not start mpv.")
 
     def _connect(self):
         deadline = time.time() + 10
@@ -324,13 +460,32 @@ class MPV:
                 fn()
             except Exception:
                 pass
-        if self.proc.poll() is None:
-            self.proc.kill()
+        try:
+            if self.proc.poll() is None:
+                self.proc.kill()
+        except Exception:
+            pass
         if not IS_WIN:
             try:
                 os.unlink(self.path)
             except OSError:
                 pass
+
+
+def parse_viz(md):
+    """mpv af-metadata of the visualizer filter -> 10 band levels in dB (or None)."""
+    if not isinstance(md, dict):
+        return None
+    out = []
+    for ch in range(3, 13):
+        v = md.get(f"lavfi.astats.{ch}.RMS_level")
+        if v is None:
+            return None
+        try:
+            out.append(max(-100.0, float(v)))
+        except ValueError:
+            out.append(-100.0)
+    return out
 
 
 class Engine(threading.Thread):
@@ -344,6 +499,7 @@ class Engine(threading.Thread):
         self.t0 = 0.0
         self.direct = False
         self.running = True
+        self.viz = False  # set by the UI while a visualizer is on screen
 
     def send(self, *cmd):
         self.cmds.put(cmd)
@@ -354,10 +510,9 @@ class Engine(threading.Thread):
         if name == "load":
             url, ua, direct = a[0], a[1], a[2]
             if direct:
-                # already-resolved stream URL: skip mpv's own yt-dlp lookup entirely
                 opts = "ytdl=no" + (f",user-agent=%{len(ua.encode())}%{ua}" if ua else "")
                 m.request("loadfile", url, "replace", -1, opts)
-                if m.last_error != "success":  # older mpv without per-file options
+                if m.last_error != "success":
                     m.request("loadfile", url, "replace")
             else:
                 m.request("loadfile", url, "replace")
@@ -373,7 +528,8 @@ class Engine(threading.Thread):
             m.request("set_property", "mute", a[0])
         elif name == "af":
             m.request("set_property", "af", a[0])
-            log(f"audio filter: {m.get('af')}")
+            if m.last_error != "success":
+                log(f"audio filter rejected: {m.last_error}")
         elif name == "stop":
             m.request("stop")
             self.state = "idle"
@@ -381,11 +537,12 @@ class Engine(threading.Thread):
             self.running = False
 
     def run(self):
+        last_status = 0.0
         try:
             self.mpv.request("disable_event", "all")
             while self.running:
                 try:
-                    self._do(self.cmds.get(timeout=POLL_SECONDS))
+                    self._do(self.cmds.get(timeout=0.033 if self.viz else POLL_SECONDS))
                     while True:
                         self._do(self.cmds.get_nowait())
                 except queue.Empty:
@@ -393,14 +550,22 @@ class Engine(threading.Thread):
                 if not self.running:
                     break
                 m = self.mpv
+                if self.viz:
+                    lv = parse_viz(m.get("af-metadata/viz"))
+                    if lv:
+                        self.out.put(("viz", lv))
+                now = time.time()
+                if now - last_status < 0.4:
+                    continue
+                last_status = now
                 idle = bool(m.get("idle-active"))
                 if self.state == "loading":
                     if not idle:
                         self.state = "playing"
-                    elif self.direct and time.time() - self.t0 > 2.5:  # stale / blocked stream URL
+                    elif self.direct and now - self.t0 > 2.5:
                         self.state = "idle"
                         self.out.put(("ended", "failed-direct"))
-                    elif time.time() - self.t0 > 30:
+                    elif now - self.t0 > 30:
                         self.state = "idle"
                         self.out.put(("ended", "failed"))
                 elif self.state == "playing" and idle:
@@ -423,8 +588,8 @@ class Resolver:
 
     def __init__(self):
         self.exe = find_exe("yt-dlp")
-        self.cache = {}    # video id -> (url, user_agent, expires_at)
-        self.waiting = {}  # video id -> callbacks waiting for an in-flight lookup
+        self.cache = {}
+        self.waiting = {}
         self.lock = threading.Lock()
         self.slots = threading.Semaphore(2)
 
@@ -498,28 +663,52 @@ class Resolver:
                     log("resolver callback failed\n" + traceback.format_exc())
 
 
-def eq_filter(gains, enabled=True, bass=0.0, treble=0.0, preamp=0.0):
-    """Builds the mpv/ffmpeg audio filter chain:
-    preamp -> bass shelf -> 10 peaking bands -> treble shelf -> limiter (catches peaks, no distortion)."""
-    if not enabled:
+def eq_filter(cfg):
+    """Sound chain: preamp -> bass shelf -> 10 bands -> treble shelf -> stereo width -> crossfeed
+    -> volume leveler -> limiter (catches peaks so boosts never distort)."""
+    if not cfg.get("eq_enabled"):
         return ""
-    gains = [float(g) for g in gains]
-    if all(abs(g) < 0.05 for g in gains) and abs(bass) < 0.05 and abs(treble) < 0.05 and abs(preamp) < 0.05:
-        return ""
-    # some head-room for the biggest boost; the limiter handles whatever is left
+    gains = [float(g) for g in cfg.get("eq_gains", [0] * 10)]
+    bass, treble = float(cfg.get("eq_bass", 0)), float(cfg.get("eq_treble", 0))
+    preamp, width = float(cfg.get("eq_preamp", 0)), float(cfg.get("eq_width", 1.0))
+    leveler, crossfeed = bool(cfg.get("eq_leveler")), bool(cfg.get("eq_crossfeed"))
     boost = max(0.0, max(gains), bass + max(0.0, max(gains[:3])) * 0.5, treble)
-    pre = preamp - boost * 0.3
     parts = []
+    pre = preamp - boost * 0.3
     if abs(pre) >= 0.05:
         parts.append(f"volume={pre:.1f}dB")
     if abs(bass) >= 0.05:
-        parts.append(f"bass=g={bass:.1f}:f=105:width_type=q:w=0.7")
+        parts.append(f"bass=g={bass:.1f}:f={BASS_F}:width_type=q:w={BASS_Q}")
     parts += [f"equalizer=f={f}:width_type=o:width=1:g={g:.1f}" for f, g in zip(EQ_FREQS, gains) if abs(g) >= 0.05]
     if abs(treble) >= 0.05:
-        parts.append(f"treble=g={treble:.1f}:f=5500:width_type=q:w=0.7")
-    if boost > 0 or preamp > 0:
+        parts.append(f"treble=g={treble:.1f}:f={TREBLE_F}:width_type=q:w={TREBLE_Q}")
+    if abs(width - 1.0) >= 0.02:
+        parts.append(f"extrastereo=m={width:.2f}:c=0")
+    if crossfeed:
+        parts.append("crossfeed=strength=0.35:range=0.5")
+    if leveler:
+        parts.append("dynaudnorm=f=200:g=11:p=0.9:m=8")
+    if parts and (boost > 0 or preamp > 0 or width > 1.0 or leveler):
         parts.append("alimiter=limit=0.97:attack=4:release=60:level=0")
-    return "@eq:lavfi=[" + ",".join(parts) + "]"
+    return ("@eq:lavfi=[" + ",".join(parts) + "]") if parts else ""
+
+
+def viz_filter():
+    """Real spectrum analyser: splits a mono copy into the 10 EQ bands, measures each with astats
+    (as metadata mpv exposes in af-metadata/viz) and passes the original stereo through untouched."""
+    outs = "".join(f"[b{i}]" for i in range(10))
+    g = ("aformat=channel_layouts=stereo,asplit=2[m][a];[a]pan=mono|c0=0.5*c0+0.5*c1,asplit=10" + outs + ";"
+         + ";".join(f"[b{i}]bandpass=f={f}:width_type=o:w=1[o{i}]" for i, f in enumerate(EQ_FREQS))
+         + ";[m]" + "".join(f"[o{i}]" for i in range(10)) + "amerge=inputs=11,"
+         "astats=metadata=1:reset=1:measure_overall=none:measure_perchannel=RMS_level,pan=stereo|c0=c0|c1=c1")
+    return "@viz:lavfi=[" + g + "]"
+
+
+def af_chain(cfg):
+    parts = [eq_filter(cfg)]
+    if cfg.get("visualizer", True):
+        parts.append(viz_filter())
+    return ",".join(p for p in parts if p)
 
 
 # ---------------------------------------------------------------- data helpers
@@ -538,11 +727,13 @@ def track_from(item, thumb=None):
     if not item or not item.get("videoId"):
         return None
     artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []) if a.get("name"))
+    album = item.get("album")
     return {
         "kind": "song",
         "id": item["videoId"],
         "title": item.get("title") or "Unknown",
         "artist": artists or item.get("author") or "",
+        "album": album.get("name", "") if isinstance(album, dict) else "",
         "dur": item.get("duration") or item.get("length") or "",
         "thumb": pick_thumb(item.get("thumbnails") or item.get("thumbnail")) or thumb,
     }
@@ -614,12 +805,12 @@ def parse_link(text):
 
 def parse_login(raw):
     """Pull the cookie + x-goog-authuser out of whatever the user pasted:
-    'Copy request headers' (Chrome/Edge/Firefox, any layout), 'Copy as cURL' (bash or cmd),
-    'Copy as fetch', or just the cookie value. Returns (cookie, authuser) or raises ValueError."""
+    'Copy request headers' (any browser/layout), 'Copy as cURL' (bash or cmd), 'Copy as fetch',
+    or just the cookie value. Returns (cookie, authuser) or raises ValueError."""
     txt = (raw or "").replace("\r", "").strip()
-    if '^"' in txt:  # cURL (cmd) escapes quotes and specials with ^
+    if '^"' in txt:
         txt = re.sub(r"\^(.)", r"\1", txt)
-    txt = re.sub(r"\\\n", " ", txt)  # cURL line continuations
+    txt = re.sub(r"\\\n", " ", txt)
     found = {}
 
     def put(name, val):
@@ -627,25 +818,25 @@ def parse_login(raw):
         if name in ("cookie", "x-goog-authuser") and val and name not in found:
             found[name] = val
 
-    for m in re.finditer(r"(?:-H|--header)\s+(['\"])(.*?)\1", txt, re.S):       # cURL headers
+    for m in re.finditer(r"(?:-H|--header)\s+(['\"])(.*?)\1", txt, re.S):
         k, _, v = m.group(2).partition(":")
         put(k, v)
-    for m in re.finditer(r"(?:-b|--cookie)\s+(['\"])(.*?)\1", txt, re.S):       # cURL -b
+    for m in re.finditer(r"(?:-b|--cookie)\s+(['\"])(.*?)\1", txt, re.S):
         put("cookie", m.group(2))
-    for m in re.finditer(r'"(cookie|x-goog-authuser)"\s*:\s*"((?:[^"\\]|\\.)*)"', txt, re.I):  # fetch
+    for m in re.finditer(r'"(cookie|x-goog-authuser)"\s*:\s*"((?:[^"\\]|\\.)*)"', txt, re.I):
         put(m.group(1), m.group(2).replace('\\"', '"'))
     lines = [ln.strip() for ln in txt.split("\n")]
-    for i, ln in enumerate(lines):                                              # header lines
+    for i, ln in enumerate(lines):
         low = ln.lower()
         for key in ("cookie", "x-goog-authuser"):
             if low.startswith(key + ":"):
                 val = ln[len(key) + 1:].strip()
-                if not val and i + 1 < len(lines):  # Chrome "name:" / "value" on separate lines
+                if not val and i + 1 < len(lines):
                     val = lines[i + 1]
                 put(key, val)
             elif low == key and i + 1 < len(lines):
                 put(key, lines[i + 1])
-    if "cookie" not in found and "SAPISID=" in txt and "\n" not in txt:        # just the cookie
+    if "cookie" not in found and "SAPISID=" in txt and "\n" not in txt:
         put("cookie", txt.removeprefix("Cookie:").removeprefix("cookie:"))
     cookie = found.get("cookie", "")
     if not cookie:
@@ -654,8 +845,6 @@ def parse_login(raw):
     if "__Secure-3PAPISID=" not in cookie:
         raise ValueError("That cookie isn't from a signed-in session. Make sure you're signed in on "
                          "music.youtube.com, then copy the request again.")
-    # ytmusicapi reads the cookie with SimpleCookie, which rejects the WHOLE cookie if any one value is odd.
-    # Keep only the pairs it accepts (YouTube's login cookies are always plain values).
     from http.cookies import SimpleCookie, CookieError
     keep = []
     for pair in (p.strip() for p in cookie.replace('"', "").split(";")):
@@ -690,7 +879,8 @@ class ItemList(ctk.CTkFrame):
     """A fast, styled track/playlist list (ttk.Treeview inside a rounded card)."""
 
     def __init__(self, master, app, on_activate, menu=None, on_delete=None, extra_heading=""):
-        super().__init__(master, fg_color=CARD, corner_radius=14)
+        super().__init__(master, fg_color=T["card"], corner_radius=16, border_width=1,
+                         border_color=mix(T["card"], T["accent"], .12))
         self.app, self.on_activate, self.menu, self.on_delete = app, on_activate, menu, on_delete
         self.items = []
         t = self.tree = ttk.Treeview(self, columns=("n", "title", "artist", "extra"), show="headings",
@@ -700,12 +890,12 @@ class ItemList(ctk.CTkFrame):
                                              ("extra", extra_heading, 96, False, "e")):
             t.heading(col, text=txt, anchor=anchor)
             t.column(col, width=w, minwidth=40, stretch=stretch, anchor=anchor)
-        t.tag_configure("cur", foreground=ACCENT)
-        t.tag_configure("msg", foreground=DIM)
-        sb = ctk.CTkScrollbar(self, command=t.yview, fg_color="transparent", button_color=CARD2,
-                              button_hover_color=HOVER, width=12)
+        t.tag_configure("cur", foreground=T["accent"])
+        t.tag_configure("msg", foreground=T["dim"])
+        sb = ctk.CTkScrollbar(self, command=t.yview, fg_color="transparent", button_color=T["card2"],
+                              button_hover_color=T["hover"], width=12)
         t.configure(yscrollcommand=sb.set)
-        t.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=10)
+        t.pack(side="left", fill="both", expand=True, padx=(12, 0), pady=10)
         sb.pack(side="right", fill="y", padx=4, pady=10)
         t.bind("<Double-1>", self._activate)
         t.bind("<Return>", self._activate)
@@ -752,14 +942,447 @@ class ItemList(ctk.CTkFrame):
             return
         self.tree.selection_set(row)
         i = int(row)
-        m = tk.Menu(self, tearoff=0, bg=CARD2, fg=FG, activebackground=ACCENT, activeforeground="white",
-                    bd=0, relief="flat", font=(FONT, 10))
-        for label, fn in self.menu(i, self.items[i]):
-            if label == "-":
-                m.add_separator()
-            else:
-                m.add_command(label="  " + label + "  ", command=fn)
-        m.tk_popup(e.x_root, e.y_root)
+        self.app.popup_menu(self.menu(i, self.items[i]), e.x_root, e.y_root)
+
+
+# ---------------------------------------------------------------- EQ curve widget
+class EqCurve:
+    """Pro-style EQ: live spectrum, frequency-response curve and 10 draggable band nodes."""
+    FMIN, FMAX = 20.0, 20000.0
+    SPAN = 21  # dB shown above/below 0 (bands + shelves can stack past +15)
+
+    def __init__(self, master, app):
+        self.app = app
+        self.sc = app.sc
+        self.c = tk.Canvas(master, bg=T["card"], highlightthickness=0, height=int(250 * self.sc), cursor="hand2")
+        self.drag = None
+        self.hot = None
+        self.spec_items = []
+        self.c.bind("<Configure>", lambda e: self.redraw())
+        self.c.bind("<ButtonPress-1>", self._press)
+        self.c.bind("<B1-Motion>", self._motion)
+        self.c.bind("<ButtonRelease-1>", self._release)
+        self.c.bind("<Double-Button-1>", self._reset_node)
+        self.c.bind("<Motion>", self._hover)
+        self.c.bind("<MouseWheel>", self._wheel)
+        self.c.bind("<Button-4>", lambda e: self._wheel(e, 1))
+        self.c.bind("<Button-5>", lambda e: self._wheel(e, -1))
+
+    # geometry
+    def _box(self):
+        w, h = max(200, self.c.winfo_width()), max(120, self.c.winfo_height())
+        return int(44 * self.sc), int(16 * self.sc), w - int(18 * self.sc), h - int(30 * self.sc)
+
+    def x_of(self, f):
+        x0, _, x1, _ = self._box()
+        return x0 + (math.log10(f) - math.log10(self.FMIN)) / (math.log10(self.FMAX) - math.log10(self.FMIN)) * (x1 - x0)
+
+    def y_of(self, db):
+        _, y0, _, y1 = self._box()
+        return y0 + (self.SPAN - db) / (2 * self.SPAN) * (y1 - y0)
+
+    def db_of(self, y):
+        _, y0, _, y1 = self._box()
+        return max(-EQ_RANGE, min(EQ_RANGE, self.SPAN - (y - y0) / (y1 - y0) * 2 * self.SPAN))
+
+    def redraw(self):
+        c = self.c
+        c.delete("all")
+        x0, y0, x1, y1 = self._box()
+        sc = self.sc
+        grid = mix(T["card"], T["fg"], .07)
+        lab = mix(T["card"], T["fg"], .35)
+        f_small = (HEAD, -int(11 * sc))
+        for db in (-20, -15, -10, -5, 0, 5, 10, 15, 20):
+            y = self.y_of(db)
+            c.create_line(x0, y, x1, y, fill=mix(T["card"], T["fg"], .16) if db == 0 else grid,
+                          dash=() if db == 0 else (2, 4))
+            c.create_text(x0 - 8 * sc, y, text=f"{db:+d}" if db else "0", fill=lab, font=f_small, anchor="e")
+        for f in (50, 100, 200, 500, 1000, 2000, 5000, 10000):
+            c.create_line(self.x_of(f), y0, self.x_of(f), y1, fill=grid, dash=(2, 4))
+        # live spectrum bars (updated by set_spectrum)
+        self.spec_items = []
+        bw = (x1 - x0) / 10 * 0.36
+        for i, f in enumerate(EQ_FREQS):
+            x = self.x_of(f)
+            col = mix(T["card"], mix(T["accent"], T["accent2"], i / 9), .22)
+            self.spec_items.append(c.create_rectangle(x - bw, y1, x + bw, y1, fill=col, outline=""))
+        for f, lbl in zip(EQ_FREQS, EQ_LABELS):
+            c.create_text(self.x_of(f), y1 + 15 * sc, text=lbl, fill=lab, font=f_small)
+        self._draw_curve()
+
+    def _draw_curve(self):
+        c = self.c
+        c.delete("curve")
+        x0, y0, x1, y1 = self._box()
+        s = self.app.s
+        n = max(60, int((x1 - x0) / 5))
+        freqs = [10 ** (math.log10(self.FMIN) + i / (n - 1) * (math.log10(self.FMAX) - math.log10(self.FMIN)))
+                 for i in range(n)]
+        enabled = s["eq_enabled"]
+        resp = eq_response(freqs, s["eq_gains"], s["eq_bass"], s["eq_treble"]) if enabled else [0.0] * n
+        pts = [(self.x_of(f), self.y_of(max(-self.SPAN, min(self.SPAN, d)))) for f, d in zip(freqs, resp)]
+        zero = self.y_of(0)
+        a1, a2 = (T["accent"], T["accent2"]) if enabled else (T["faint"], T["faint"])
+        poly = [(pts[0][0], zero)] + pts + [(pts[-1][0], zero)]
+        c.create_polygon(*[v for p in poly for v in p], fill=mix(T["card"], a1, .13), outline="", tags="curve")
+        flat = [v for p in pts for v in p]
+        c.create_line(*flat, fill=mix(T["card"], a1, .25), width=9 * self.sc, smooth=True, tags="curve",
+                      capstyle="round")
+        c.create_line(*flat, fill=mix(T["card"], a1, .5), width=4.5 * self.sc, smooth=True, tags="curve",
+                      capstyle="round")
+        seg = max(1, len(pts) // 40)
+        for i in range(0, len(pts) - 1, seg):
+            j = min(len(pts) - 1, i + seg)
+            c.create_line(*pts[i], *pts[j], fill=mix(a1, a2, i / len(pts)), width=2.2 * self.sc,
+                          capstyle="round", tags="curve")
+        r = 7 * self.sc
+        for i, (f, g) in enumerate(zip(EQ_FREQS, s["eq_gains"])):
+            x, y = self.x_of(f), self.y_of(g)
+            col = mix(a1, a2, i / 9)
+            big = r * (1.35 if i in (self.hot, self.drag) else 1)
+            c.create_oval(x - big * 1.9, y - big * 1.9, x + big * 1.9, y + big * 1.9, fill=mix(T["card"], col, .14),
+                          outline="", tags="curve")
+            c.create_oval(x - big, y - big, x + big, y + big, fill=col, outline=T["card"], width=2, tags="curve")
+            if abs(g) >= 0.05 or i in (self.hot, self.drag):
+                c.create_text(x, y - big - 10 * self.sc, text=f"{g:+.1f}", fill=T["fg"],
+                              font=(HEAD, -int(11 * self.sc), "bold"), tags="curve")
+
+    def set_spectrum(self, levels):
+        if not self.spec_items:
+            return
+        x0, y0, x1, y1 = self._box()
+        bw = (x1 - x0) / 10 * 0.36
+        for item, f, lv in zip(self.spec_items, EQ_FREQS, levels):
+            x = self.x_of(f)
+            self.c.coords(item, x - bw, y1 - (y1 - y0) * lv, x + bw, y1)
+
+    # interaction
+    def _nearest(self, x, y, tol=26):
+        best, bd = None, 1e9
+        for i, (f, g) in enumerate(zip(EQ_FREQS, self.app.s["eq_gains"])):
+            d = math.hypot(self.x_of(f) - x, (self.y_of(g) - y) * 0.35)
+            if d < bd:
+                best, bd = i, d
+        return best if bd <= tol * self.sc else None
+
+    def _press(self, e):
+        self.drag = self._nearest(e.x, e.y, tol=40)
+        if self.drag is not None:
+            self._motion(e)
+
+    def _motion(self, e):
+        if self.drag is None:
+            return
+        g = round(self.db_of(e.y) * 2) / 2
+        self.app.eq_set_band(self.drag, g)
+
+    def _release(self, e):
+        self.drag = None
+        self._draw_curve()
+
+    def _hover(self, e):
+        h = self._nearest(e.x, e.y)
+        if h != self.hot:
+            self.hot = h
+            self._draw_curve()
+
+    def _reset_node(self, e):
+        i = self._nearest(e.x, e.y, tol=40)
+        if i is not None:
+            self.app.eq_set_band(i, 0.0)
+
+    def _wheel(self, e, direction=None):
+        i = self._nearest(e.x, e.y, tol=60)
+        if i is None:
+            return
+        d = direction if direction is not None else (1 if e.delta > 0 else -1)
+        self.app.eq_set_band(i, max(-EQ_RANGE, min(EQ_RANGE, self.app.s["eq_gains"][i] + 0.5 * d)))
+
+
+# ---------------------------------------------------------------- Now Playing (canvas)
+class NowPlaying:
+    """Big cover over a blurred colour backdrop, real spectrum visualizer and 'up next'."""
+    BARS = 48
+
+    def __init__(self, master, app):
+        self.app = app
+        self.sc = app.sc
+        self.c = tk.Canvas(master, bg=T["bg"], highlightthickness=0)
+        self.cover_src = None
+        self._bg_job = None
+        self._imgs = {}
+        self.bars = []
+        self.c.bind("<Configure>", lambda e: self._schedule_layout())
+        self.c.tag_bind("upnext", "<Button-1>", self._click_next)
+
+    def _schedule_layout(self):
+        if self._bg_job:
+            self.c.after_cancel(self._bg_job)
+        self._bg_job = self.c.after(120, self.layout)
+
+    def set_cover(self, pil):
+        self.cover_src = pil
+        self.layout()
+
+    def layout(self):
+        self._bg_job = None
+        c, sc = self.c, self.sc
+        w, h = max(300, c.winfo_width()), max(300, c.winfo_height())
+        c.delete("all")
+        # backdrop
+        if self.cover_src is not None:
+            bg = self.cover_src.convert("RGB").resize((max(8, w // 10), max(8, h // 10)), Image.BILINEAR)
+            bg = bg.filter(ImageFilter.GaussianBlur(3)).resize((w, h), Image.BILINEAR)
+            bg = Image.blend(bg, Image.new("RGB", (w, h), T["bg"]), 0.8 if T.get("light") else 0.68)
+        else:
+            bg = Image.new("RGB", (w, h), T["bg"])
+            glow = Image.new("RGB", (w, h), T["bg"])
+            d = ImageDraw.Draw(glow)
+            d.ellipse([w * .05, -h * .3, w * .6, h * .6], fill=mix(T["bg"], T["accent"], .35))
+            d.ellipse([w * .5, h * .1, w * 1.1, h * .9], fill=mix(T["bg"], T["accent2"], .3))
+            bg = Image.blend(bg, glow.filter(ImageFilter.GaussianBlur(min(w, h) // 5)), 0.9)
+        fade = gradient(w, h, T["bg"], T["bg"], vertical=True).convert("RGBA")
+        fade.putalpha(gradient(w, h, "#000000", "#ffffff", vertical=True).convert("L").point(lambda v: int(v * .85)))
+        bg = Image.alpha_composite(bg.convert("RGBA"), fade)
+        self._imgs["bg"] = ImageTk.PhotoImage(bg)
+        c.create_image(0, 0, image=self._imgs["bg"], anchor="nw")
+
+        pad = int(36 * sc)
+        size = int(min(h * 0.46, w * 0.32, 320 * sc))
+        cov = self.cover_src or placeholder_cover(512)
+        cov = rounded(cov.convert("RGB").resize((size, size), Image.LANCZOS), int(size * .08))
+        shadow_pad = int(size * .18)
+        sh = Image.new("RGBA", (size + 2 * shadow_pad, size + 2 * shadow_pad), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rounded_rectangle([shadow_pad, shadow_pad * 1.3, shadow_pad + size, shadow_pad * 1.3 + size],
+                                             radius=int(size * .1), fill=rgb(T["accent"]) + (90,))
+        sh = sh.filter(ImageFilter.GaussianBlur(shadow_pad * .5))
+        sh.alpha_composite(cov, (shadow_pad, shadow_pad))
+        self._imgs["cover"] = ImageTk.PhotoImage(sh)
+        c.create_image(pad - shadow_pad, pad - shadow_pad, image=self._imgs["cover"], anchor="nw")
+
+        t = self.app.current()
+        tx = pad + size + int(34 * sc)
+        tw = max(100, w - tx - pad)
+        ty = pad + size * 0.18
+        c.create_text(tx, ty, text="NOW PLAYING" if t else "READY", anchor="nw", fill=T["accent"],
+                      font=(HEAD, -int(13 * sc), "bold"))
+        title = t["title"] if t else "Nothing playing yet"
+        sub = (t.get("artist") or "") if t else "Search for a song, open a playlist, or paste a link."
+        tid = c.create_text(tx, ty + 24 * sc, text=title, anchor="nw", fill=T["fg"], width=tw,
+                            font=(HEAD, -int(36 * sc if len(title) < 30 else 28 * sc), "bold"))
+        bb = c.bbox(tid)
+        y = (bb[3] if bb else ty + 60 * sc) + 6 * sc
+        c.create_text(tx, y, text=sub, anchor="nw", fill=T["dim"], width=tw, font=(FONT, -int(17 * sc)))
+        if t and t.get("album"):
+            c.create_text(tx, y + 28 * sc, text=t["album"], anchor="nw", fill=T["faint"], width=tw,
+                          font=(FONT, -int(14 * sc)))
+        # visualizer
+        vy0 = pad + size + int(36 * sc)
+        vy1 = h - int(64 * sc)
+        self.vbox = (pad, vy0, w - pad, max(vy0 + 30 * sc, vy1))
+        self.bars = []
+        x0, y0, x1, y1 = self.vbox
+        n = self.BARS
+        bw = (x1 - x0) / n
+        for i in range(n):
+            col = mix(T["accent"], T["accent2"], i / (n - 1))
+            r1 = c.create_rectangle(x0 + i * bw + bw * .18, y1, x0 + (i + 1) * bw - bw * .18, y1, fill=col, outline="")
+            r2 = c.create_rectangle(x0 + i * bw + bw * .18, y1, x0 + (i + 1) * bw - bw * .18, y1,
+                                    fill=mix(T["bg"], col, .22), outline="")
+            self.bars.append((r1, r2))
+        # up next
+        nxt = self.app.up_next(3)
+        if nxt:
+            c.create_text(pad, h - int(34 * sc), text="UP NEXT", anchor="w", fill=T["faint"],
+                          font=(HEAD, -int(12 * sc), "bold"))
+            x = pad + int(80 * sc)
+            for j, it in nxt:
+                tid = c.create_text(x, h - int(34 * sc), anchor="w", fill=T["dim"], font=(FONT, -int(13 * sc)),
+                                    text=short(f"{it['title']} · {it.get('artist', '')}", 42),
+                                    tags=("upnext", f"q{j}"))
+                bb = c.bbox(tid)
+                x = (bb[2] if bb else x + 200) + int(26 * sc)
+                if x > w - pad:
+                    break
+
+    def _click_next(self, e):
+        for tag in self.c.gettags("current"):
+            if tag.startswith("q") and tag[1:].isdigit():
+                self.app.play_index(int(tag[1:]))
+
+    def set_levels(self, levels):
+        if not self.bars:
+            return
+        x0, y0, x1, y1 = self.vbox
+        n = self.BARS
+        bw = (x1 - x0) / n
+        hmax = (y1 - y0) * 0.78
+        refl = (y1 - y0) * 0.2
+        # interpolate the 10 bands across the bars (log-ish spread), mirrored around the centre
+        half = n // 2
+        for i, (r1, r2) in enumerate(self.bars):
+            k = abs(i - (half - 0.5)) / half  # 0 centre .. 1 edges
+            pos = k * 9
+            a = int(pos)
+            b = min(9, a + 1)
+            v = levels[a] + (levels[b] - levels[a]) * (pos - a)
+            hgt = max(2 * self.sc, v * hmax)
+            xa, xb = x0 + i * bw + bw * .18, x0 + (i + 1) * bw - bw * .18
+            base = y1 - refl
+            self.c.coords(r1, xa, base - hgt, xb, base)
+            self.c.coords(r2, xa, base + 2, xb, base + 2 + hgt * 0.3)
+
+
+# ---------------------------------------------------------------- floating overlay
+class Overlay:
+    """Always-on-top, borderless, rounded, semi-transparent mini player you can drag anywhere."""
+
+    def __init__(self, app):
+        self.app = app
+        sc = app.sc
+        s = app.s
+        r = app.root
+        self.key = mix(T["card"], "#000000", .5)
+        if self.key in (T["card"], T["bg"], T["card2"]):
+            self.key = "#010203"
+        w = self.win = tk.Toplevel(r)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.configure(bg=self.key)
+        w.attributes("-topmost", True)
+        try:
+            w.attributes("-alpha", float(s["overlay_alpha"]))
+            if IS_WIN:
+                w.attributes("-transparentcolor", self.key)
+        except tk.TclError:
+            pass
+        card = self.card = ctk.CTkFrame(w, fg_color=T["card"], bg_color=self.key, corner_radius=20, border_width=1,
+                                        border_color=mix(T["card"], T["accent"], .45), width=420, height=104)
+        card.pack(fill="both", expand=True)
+        card.pack_propagate(False)
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=12, pady=(10, 6))
+        self.cover = ctk.CTkLabel(inner, text="", width=64, height=64)
+        self.cover.pack(side="left")
+        ctl = ctk.CTkFrame(inner, fg_color="transparent")
+        ctl.pack(side="right")
+        mid = ctk.CTkFrame(inner, fg_color="transparent")
+        mid.pack(side="left", fill="both", expand=True, padx=(12, 6))
+        self.title = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=HEAD, size=14, weight="bold"),
+                                  text_color=T["fg"], anchor="w", height=20)
+        self.title.pack(fill="x")
+        self.artist = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=FONT, size=11), text_color=T["dim"],
+                                   anchor="w", height=16)
+        self.artist.pack(fill="x")
+        self.viz = tk.Canvas(mid, bg=T["card"], highlightthickness=0, height=int(22 * sc))
+        self.viz.pack(fill="x", pady=(4, 0))
+        self.vbars = []
+        self.viz.bind("<Configure>", lambda e: self._make_bars())
+        top = ctk.CTkFrame(ctl, fg_color="transparent")
+        top.pack(anchor="e")
+        app.icon_btn(top, "expand", self._open_app, size=12, box=22).pack(side="left")
+        app.icon_btn(top, "close", app.toggle_overlay, size=12, box=22).pack(side="left")
+        row = ctk.CTkFrame(ctl, fg_color="transparent")
+        row.pack(pady=(2, 0))
+        app.icon_btn(row, "prev", app.prev, size=16, color=T["fg"], box=30).pack(side="left")
+        self.play = ctk.CTkLabel(row, text="", cursor="hand2")
+        self.play.pack(side="left", padx=2)
+        self.play.bind("<Button-1>", lambda e: app.toggle())
+        app.icon_btn(row, "next", app.next, size=16, color=T["fg"], box=30).pack(side="left")
+        self.prog = tk.Canvas(card, bg=T["card"], highlightthickness=0, height=max(3, int(3 * sc)))
+        self.prog.pack(fill="x", padx=18, pady=(0, 9))
+        self.prog_bg = self.prog.create_line(0, 1, 1, 1, fill=T["card2"], width=3 * sc, capstyle="round")
+        self.prog_fg = self.prog.create_line(0, 1, 1, 1, fill=T["accent"], width=3 * sc, capstyle="round")
+        self._play_state = None
+        self.set_playing(False)
+        for wd in (card, inner, mid, self.title, self.artist, self.cover, self.viz, self.prog):
+            wd.bind("<ButtonPress-1>", self._start, add="+")
+            wd.bind("<B1-Motion>", self._move, add="+")
+            wd.bind("<ButtonRelease-1>", self._stop, add="+")
+            wd.bind("<Button-3>", self._menu, add="+")
+            wd.bind("<MouseWheel>", lambda e: app._vol_step(4 if e.delta > 0 else -4), add="+")
+        pos = s.get("overlay_pos")
+        sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
+        W, H = int(420 * sc), int(104 * sc)
+        if pos and 0 <= pos[0] < sw - 40 and 0 <= pos[1] < sh - 40:
+            x, y = pos
+        else:
+            x, y = sw - W - int(24 * sc), sh - H - int(72 * sc)
+        w.geometry(f"+{int(x)}+{int(y)}")
+        self.refresh()
+        w.deiconify()
+        w.lift()
+
+    def _make_bars(self):
+        self.viz.delete("all")
+        self.vbars = []
+        wdt, hgt = self.viz.winfo_width(), self.viz.winfo_height()
+        n = 20
+        bw = wdt / n
+        for i in range(n):
+            col = mix(T["accent"], T["accent2"], i / (n - 1))
+            self.vbars.append(self.viz.create_rectangle(i * bw + bw * .2, hgt, (i + 1) * bw - bw * .2, hgt,
+                                                        fill=col, outline=""))
+
+    def set_levels(self, levels):
+        if not self.vbars:
+            return
+        hgt = self.viz.winfo_height()
+        n = len(self.vbars)
+        bw = self.viz.winfo_width() / n
+        for i, it in enumerate(self.vbars):
+            pos = i / (n - 1) * 9
+            a = int(pos)
+            b = min(9, a + 1)
+            v = levels[a] + (levels[b] - levels[a]) * (pos - a)
+            self.viz.coords(it, i * bw + bw * .2, hgt - max(2, v * hgt), (i + 1) * bw - bw * .2, hgt)
+
+    def set_playing(self, playing):
+        if self._play_state == playing:
+            return
+        self._play_state = playing
+        self.play.configure(image=self.app.round_play_img("pause" if playing else "play", 34, glow=False))
+
+    def set_progress(self, pos, dur):
+        w = self.prog.winfo_width()
+        y = self.prog.winfo_height() / 2
+        self.prog.coords(self.prog_bg, 2, y, w - 2, y)
+        frac = (pos / dur) if dur else 0
+        self.prog.coords(self.prog_fg, 2, y, 2 + max(0, min(1, frac)) * (w - 4), y)
+
+    def refresh(self):
+        t = self.app.current()
+        self.title.configure(text=short(t["title"] if t else "YTM Lite", 30))
+        self.artist.configure(text=short(t.get("artist", "") if t else "Nothing playing", 40))
+        self.app._set_cover(self.cover, t.get("thumb") if t else None, 64)
+
+    def _start(self, e):
+        self._dx, self._dy = e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y()
+
+    def _move(self, e):
+        self.win.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
+
+    def _stop(self, e):
+        self.app.s["overlay_pos"] = [self.win.winfo_x(), self.win.winfo_y()]
+        self.app.save_settings()
+
+    def _open_app(self):
+        self.app.show_window()
+
+    def _menu(self, e):
+        a = self.app
+        items = [("Open YTM Lite", a.show_window), ("Play / Pause", a.toggle), ("Next", a.next), ("-", None)]
+        for pct in (100, 90, 80, 65):
+            items.append((f"Opacity {pct}%", lambda p=pct: a.set_overlay_alpha(p / 100)))
+        items += [("-", None), ("Close overlay", a.toggle_overlay)]
+        a.popup_menu(items, e.x_root, e.y_root)
+
+    def destroy(self):
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
 
 
 # ---------------------------------------------------------------- the app
@@ -772,22 +1395,36 @@ class App:
         self._yt_lock = threading.Lock()
         self.queue, self.index = [], -1
         self.pos = self.dur = 0
+        self.playing = False
         self.seek_hold = 0.0
-        self._seek_job = self._save_job = self._eq_job = None
+        self._jobs = {}
         self.radio_loading = False
         self.pending_next = False
-        self.mini = False
         self.muted = False
         self.page = None
         self.prev_page = "search"
         self.coll = None
+        self.search_results = None
         self._search_token = None
         self._img_cache = {}
         self.tray = None
-        self.ic = {}
+        self.overlay = None
         self.engine = None
+        self.resolver = Resolver()
+        self._load_token = None
+        self._shuffle_next = None
+        self.levels = [0.0] * 10
+        self.target = [0.0] * 10
+        self._last_viz = 0.0
+        self.demo_viz = False
+        self._anim_on = False
+        self._np_cover = None
+        self.ic = {}
 
+        apply_theme_globals(self.s["theme"])
+        self.sc = max(1.0, root.winfo_fpixels("1i") / 96.0)
         self._setup_window()
+        self._styles()
         self._build()
         self._keys()
         try:
@@ -799,25 +1436,25 @@ class App:
             root.destroy()
             raise SystemExit(1)
         self.engine.start()
-        self.resolver = Resolver()
-        self._load_token = None
-        self._shuffle_next = None
         self.engine.send("volume", self.s["volume"])
-        self.apply_eq()
+        self.apply_eq(save=False)
         self._start_tray()
-        self.show("search")
-        self.root.after(100, self._pump)
+        start_hotkeys(self.ui.put, self)
+        self.show("now" if self.s.get("start_page") == "now" else "search")
+        if self.s.get("overlay_on"):
+            self.root.after(400, self.toggle_overlay)
+        self.root.after(80, self._pump)
 
-    # ------------------------------------------------ settings / ytmusic
+    # ------------------------------------------------ settings / ytmusic / tasks
     def save_settings(self, now=False):
-        if self._save_job:
-            self.root.after_cancel(self._save_job)
-            self._save_job = None
+        j = self._jobs.pop("save", None)
+        if j:
+            self.root.after_cancel(j)
         if not now:
-            self._save_job = self.root.after(800, lambda: self.save_settings(True))
+            self._jobs["save"] = self.root.after(800, lambda: self.save_settings(True))
             return
         try:
-            if not self.mini and self.root.state() == "normal":
+            if self.root.state() == "normal":
                 self.s["geometry"] = self.root.geometry()
             tmp = SETTINGS_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -825,6 +1462,19 @@ class App:
             os.replace(tmp, SETTINGS_FILE)
         except Exception:
             log("save settings failed\n" + traceback.format_exc())
+
+    def later(self, name, ms, fn):
+        j = self._jobs.pop(name, None)
+        if j:
+            try:
+                self.root.after_cancel(j)
+            except Exception:
+                pass
+
+        def run():
+            self._jobs.pop(name, None)
+            fn()
+        self._jobs[name] = self.root.after(ms, run)
 
     def yt(self):
         with self._yt_lock:
@@ -856,72 +1506,121 @@ class App:
                 self.ui.put(("call", lambda: done(r)))
         threading.Thread(target=run, daemon=True).start()
 
-    # ------------------------------------------------ window & styles
+    def current(self):
+        return self.queue[self.index] if 0 <= self.index < len(self.queue) else None
+
+    # ------------------------------------------------ window, styles, building blocks
     def _setup_window(self):
         r = self.root
         r.title(APP)
-        r.configure(fg_color=BG)
-        r.geometry(self.s.get("geometry") or "1080x680")
-        r.minsize(820, 520)
+        r.geometry(self.s.get("geometry") or "1180x740")
+        r.minsize(900, 580)
         r.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._set_window_icon()
+
+    def _set_window_icon(self):
         try:
+            ico = app_icon(256, T["accent"], T["accent2"])
             if IS_WIN:
-                ico = os.path.join(DATA_DIR, "app.ico")
-                if not os.path.exists(ico):
-                    app_icon(256).save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
-                r.iconbitmap(ico)
+                path = os.path.join(DATA_DIR, f"app-{self.s['theme']}.ico")
+                if not os.path.exists(path):
+                    ico.save(path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
+                self.root.iconbitmap(path)
             else:
-                self._icon_photo = ImageTk.PhotoImage(app_icon(64))
-                r.iconphoto(True, self._icon_photo)
+                self._icon_photo = ImageTk.PhotoImage(ico.resize((64, 64)))
+                self.root.iconphoto(True, self._icon_photo)
         except Exception:
             log("icon failed\n" + traceback.format_exc())
 
-        self.scale = max(1.0, r.winfo_fpixels("1i") / 96.0)
-        st = ttk.Style(r)
+    def _styles(self):
+        self.root.configure(fg_color=T["bg"])
+        st = ttk.Style(self.root)
         st.theme_use("clam")
         st.layout("YT.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-        st.configure("YT.Treeview", background=CARD, fieldbackground=CARD, foreground=FG, borderwidth=0,
-                     rowheight=int(34 * self.scale), font=(FONT, 10), relief="flat")
-        st.map("YT.Treeview", background=[("selected", HOVER)], foreground=[("selected", FG)])
-        st.configure("YT.Treeview.Heading", background=CARD, foreground=FAINT, borderwidth=0, relief="flat",
-                     font=(FONT, 8, "bold"), padding=(4, 6))
-        st.map("YT.Treeview.Heading", background=[("active", CARD)], foreground=[("active", DIM)])
-
-        self.f_title = ctk.CTkFont(family=FONT, size=26, weight="bold")
-        self.f_h2 = ctk.CTkFont(family=FONT, size=15, weight="bold")
+        st.configure("YT.Treeview", background=T["card"], fieldbackground=T["card"], foreground=T["fg"],
+                     borderwidth=0, rowheight=int(36 * self.sc), font=(FONT, 10), relief="flat")
+        st.map("YT.Treeview", background=[("selected", mix(T["card"], T["accent"], .16))],
+               foreground=[("selected", T["fg"])])
+        st.configure("YT.Treeview.Heading", background=T["card"], foreground=T["faint"], borderwidth=0,
+                     relief="flat", font=(HEAD, 9, "bold"), padding=(4, 8))
+        st.map("YT.Treeview.Heading", background=[("active", T["card"])], foreground=[("active", T["dim"])])
+        self.f_title = ctk.CTkFont(family=HEAD, size=30, weight="bold")
+        self.f_h2 = ctk.CTkFont(family=HEAD, size=16, weight="bold")
         self.f_body = ctk.CTkFont(family=FONT, size=13)
         self.f_small = ctk.CTkFont(family=FONT, size=11)
         self.f_bold = ctk.CTkFont(family=FONT, size=13, weight="bold")
+        self.f_num = ctk.CTkFont(family=HEAD, size=12)
 
-    def icon(self, name, color=DIM, size=20):
+    def icon(self, name, color=None, size=20):
+        color = color or T["dim"]
         key = (name, color, size)
         if key not in self.ic:
             im = draw_icon(name, color, size)
             self.ic[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
         return self.ic[key]
 
-    def icon_btn(self, master, name, cmd, size=20, color=DIM, box=36):
-        return ctk.CTkButton(master, text="", image=self.icon(name, color, size), width=box, height=box,
-                             corner_radius=box // 2, fg_color="transparent", hover_color=HOVER, command=cmd)
+    def round_play_img(self, name, size, glow=True):
+        key = ("round", name, size, glow, T["accent"])
+        if key not in self.ic:
+            im, total = glow_button(name, size, T["accent"], T["accent2"], T["on_accent"], glow=glow)
+            self.ic[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(total, total))
+        return self.ic[key]
+
+    def icon_btn(self, master, name, cmd, size=20, color=None, box=36):
+        return ctk.CTkButton(master, text="", image=self.icon(name, color or T["dim"], size), width=box, height=box,
+                             corner_radius=box // 2, fg_color="transparent", hover_color=T["hover"], command=cmd)
 
     def pill(self, master, text, cmd, primary=False, icon=None):
-        return ctk.CTkButton(master, text=text, command=cmd, height=36, corner_radius=18, font=self.f_bold,
-                             width=0, image=self.icon(icon, "white" if primary else FG, 16) if icon else None,
-                             fg_color=ACCENT if primary else CARD2, hover_color=ACCENT_H if primary else HOVER,
-                             text_color="white" if primary else FG)
+        return ctk.CTkButton(master, text=text, command=cmd, height=38, corner_radius=19, font=self.f_bold,
+                             width=0, image=self.icon(icon, T["on_accent"] if primary else T["fg"], 16) if icon else None,
+                             fg_color=T["accent"] if primary else T["card2"],
+                             hover_color=mix(T["accent"], T["fg"], .2) if primary else T["hover"],
+                             text_color=T["on_accent"] if primary else T["fg"],
+                             border_width=0 if primary else 1, border_color=mix(T["card2"], T["fg"], .08))
 
     def heading(self, master, text, sub=None):
         f = ctk.CTkFrame(master, fg_color="transparent")
-        ctk.CTkLabel(f, text=text, font=self.f_title, text_color=FG, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(f, text=text, font=self.f_title, text_color=T["fg"], anchor="w", height=40).pack(anchor="w")
+        bar = gradient(int(64 * self.sc), max(2, int(3 * self.sc)), T["accent"], T["accent2"])
+        ctk.CTkLabel(f, text="", image=ctk.CTkImage(bar, bar, size=(64, 3)), height=6).pack(anchor="w", pady=(2, 6))
         if sub:
-            ctk.CTkLabel(f, text=sub, font=self.f_body, text_color=DIM, anchor="w", justify="left").pack(anchor="w")
+            ctk.CTkLabel(f, text=sub, font=self.f_body, text_color=T["dim"], anchor="w", justify="left").pack(anchor="w")
         return f
 
     def segmented(self, master, values, command):
         return ctk.CTkSegmentedButton(
-            master, values=values, command=command, height=34, corner_radius=17, font=self.f_bold,
-            fg_color=CARD, unselected_color=CARD, unselected_hover_color=HOVER, selected_color=ACCENT,
-            selected_hover_color=ACCENT_H, text_color=FG)
+            master, values=values, command=command, height=36, corner_radius=18, font=self.f_bold,
+            fg_color=T["card"], unselected_color=T["card"], unselected_hover_color=T["hover"],
+            selected_color=T["accent"], selected_hover_color=mix(T["accent"], T["fg"], .2),
+            text_color=T["fg"])
+
+    def entry(self, master, placeholder):
+        return ctk.CTkEntry(master, placeholder_text=placeholder, height=46, corner_radius=23, border_width=1,
+                            border_color=mix(T["card2"], T["accent"], .25), fg_color=T["card2"],
+                            text_color=T["fg"], placeholder_text_color=T["faint"], font=self.f_body)
+
+    def card(self, master, **kw):
+        return ctk.CTkFrame(master, fg_color=T["card"], corner_radius=18, border_width=1,
+                            border_color=mix(T["card"], T["accent"], .12), **kw)
+
+    def slider(self, master, lo, hi, cmd, **kw):
+        return ctk.CTkSlider(master, from_=lo, to=hi, command=cmd, progress_color=T["accent"], fg_color=T["card2"],
+                             button_color=T["fg"], button_hover_color=T["accent"], **kw)
+
+    def switch(self, master, text, cmd):
+        return ctk.CTkSwitch(master, text=text, command=cmd, font=self.f_body, text_color=T["fg"],
+                             progress_color=T["accent"], button_color=T["fg"], fg_color=T["card2"],
+                             button_hover_color=T["accent"])
+
+    def popup_menu(self, entries, x, y):
+        m = tk.Menu(self.root, tearoff=0, bg=T["card2"], fg=T["fg"], activebackground=T["accent"],
+                    activeforeground=T["on_accent"], bd=0, relief="flat", font=(FONT, 10))
+        for label, fn in entries:
+            if label == "-":
+                m.add_separator()
+            else:
+                m.add_command(label="  " + label + "  ", command=fn)
+        m.tk_popup(x, y)
 
     # ------------------------------------------------ layout
     def _build(self):
@@ -929,81 +1628,102 @@ class App:
         r.grid_columnconfigure(1, weight=1)
         r.grid_rowconfigure(0, weight=1)
 
-        # sidebar
-        sb = self.sidebar = ctk.CTkFrame(r, fg_color=SIDEBAR, corner_radius=0, width=210)
+        sb = self.sidebar = ctk.CTkFrame(r, fg_color=T["side"], corner_radius=0, width=228)
         sb.grid(row=0, column=0, sticky="nsw")
         sb.pack_propagate(False)
         logo = ctk.CTkFrame(sb, fg_color="transparent")
-        logo.pack(fill="x", padx=18, pady=(20, 22))
-        li = app_icon(64)
-        ctk.CTkLabel(logo, text="", image=ctk.CTkImage(li, li, size=(30, 30))).pack(side="left")
-        ctk.CTkLabel(logo, text="  YTM Lite", font=ctk.CTkFont(family=FONT, size=18, weight="bold"),
-                     text_color=FG).pack(side="left")
+        logo.pack(fill="x", padx=20, pady=(22, 26))
+        li = app_icon(96, T["accent"], T["accent2"])
+        ctk.CTkLabel(logo, text="", image=ctk.CTkImage(li, li, size=(34, 34))).pack(side="left")
+        tx = ctk.CTkFrame(logo, fg_color="transparent")
+        tx.pack(side="left", padx=12)
+        ctk.CTkLabel(tx, text="YTM LITE", font=ctk.CTkFont(family=HEAD, size=19, weight="bold"),
+                     text_color=T["fg"], height=20).pack(anchor="w")
+        ctk.CTkLabel(tx, text="music, lighter", font=ctk.CTkFont(family=HEAD, size=11),
+                     text_color=T["accent"], height=14).pack(anchor="w")
         self.nav = {}
-        for key, label, ic in (("search", "Search", "search"), ("library", "Library", "library"),
-                               ("queue", "Queue", "queue"), ("eq", "Equalizer", "eq"),
-                               ("account", "Account", "account")):
-            b = ctk.CTkButton(sb, text="  " + label, anchor="w", height=40, corner_radius=10, font=self.f_bold,
-                              fg_color="transparent", hover_color=HOVER, text_color=DIM,
-                              image=self.icon(ic, DIM, 20), command=lambda k=key: self.show(k))
-            b.pack(fill="x", padx=10, pady=2)
-            self.nav[key] = (b, ic)
-        self.acct_badge = ctk.CTkLabel(sb, text="", font=self.f_small, text_color=FAINT, anchor="w")
-        self.acct_badge.pack(side="bottom", fill="x", padx=20, pady=16)
+        for key, label, ic in (("now", "Now Playing", "now"), ("search", "Search", "search"),
+                               ("library", "Library", "library"), ("queue", "Queue", "queue"),
+                               ("eq", "Equalizer", "eq"), ("settings", "Settings", "settings")):
+            row = ctk.CTkFrame(sb, fg_color="transparent", height=44)
+            row.pack(fill="x", padx=12, pady=2)
+            ind = ctk.CTkFrame(row, width=4, height=22, corner_radius=2, fg_color="transparent")
+            ind.pack(side="left", padx=(0, 6))
+            b = ctk.CTkButton(row, text="  " + label, anchor="w", height=42, corner_radius=12, font=self.f_bold,
+                              fg_color="transparent", hover_color=T["hover"], text_color=T["dim"],
+                              image=self.icon(ic, T["dim"], 20), command=lambda k=key: self.show(k))
+            b.pack(side="left", fill="x", expand=True)
+            self.nav[key] = (b, ic, ind)
+        ov = ctk.CTkButton(sb, text="  Overlay", anchor="w", height=42, corner_radius=12, font=self.f_bold,
+                           fg_color=mix(T["side"], T["accent"], .1), hover_color=mix(T["side"], T["accent"], .2),
+                           text_color=T["fg"], image=self.icon("overlay", T["accent"], 20), command=self.toggle_overlay,
+                           border_width=1, border_color=mix(T["side"], T["accent"], .35))
+        ov.pack(fill="x", padx=22, pady=(18, 0))
+        ctk.CTkLabel(sb, text="Ctrl+Shift+O from anywhere", font=self.f_small, text_color=T["faint"]).pack(pady=(4, 0))
+        self.acct_badge = ctk.CTkLabel(sb, text="", font=self.f_small, text_color=T["faint"], anchor="w")
+        self.acct_badge.pack(side="bottom", fill="x", padx=24, pady=18)
 
-        # main area
-        self.main = ctk.CTkFrame(r, fg_color=BG, corner_radius=0)
+        self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=0)
         self.main.grid(row=0, column=1, sticky="nsew")
         self.pages = {}
-        for name, builder in (("search", self._page_search), ("library", self._page_library),
-                              ("queue", self._page_queue), ("eq", self._page_eq),
-                              ("account", self._page_account), ("collection", self._page_collection)):
+        for name, builder in (("now", self._page_now), ("search", self._page_search),
+                              ("library", self._page_library), ("queue", self._page_queue),
+                              ("eq", self._page_eq), ("settings", self._page_settings),
+                              ("collection", self._page_collection)):
             f = ctk.CTkFrame(self.main, fg_color="transparent")
             builder(f)
             self.pages[name] = f
-
-        self.toast_lbl = ctk.CTkLabel(self.main, text="", fg_color=CARD2, corner_radius=12, text_color=FG,
-                                      font=self.f_body, height=36)
-        self._toast_job = None
-
+        self.toast_lbl = ctk.CTkLabel(self.main, text="", fg_color=T["card2"], corner_radius=14, text_color=T["fg"],
+                                      font=self.f_body, height=40)
         self._build_player()
         self.refresh_account_badge()
 
     def show(self, name):
-        if self.mini:
-            self.toggle_mini()
         if self.page and self.page != "collection":
             self.prev_page = self.page
         for p in self.pages.values():
             p.pack_forget()
-        self.pages[name].pack(fill="both", expand=True, padx=28, pady=(24, 12))
+        if name == "now":
+            self.pages[name].pack(fill="both", expand=True)
+        else:
+            self.pages[name].pack(fill="both", expand=True, padx=34, pady=(28, 14))
         self.page = name
-        for key, (b, ic) in self.nav.items():
+        for key, (b, ic, ind) in self.nav.items():
             on = key == name
-            b.configure(fg_color=CARD2 if on else "transparent", text_color=FG if on else DIM,
-                        image=self.icon(ic, ACCENT if on else DIM, 20))
+            b.configure(fg_color=mix(T["side"], T["accent"], .1) if on else "transparent",
+                        text_color=T["fg"] if on else T["dim"], image=self.icon(ic, T["accent"] if on else T["dim"], 20))
+            ind.configure(fg_color=T["accent"] if on else "transparent")
         if name == "queue":
             self.refresh_queue()
         elif name == "library":
             self.refresh_library()
-        elif name == "account":
+        elif name == "settings":
             self.refresh_account()
+        elif name == "now":
+            self.np.layout()
+        elif name == "eq":
+            self.eqc.redraw()
+        self._update_anim()
 
     def toast(self, text, ms=3200):
-        self.toast_lbl.configure(text="   " + text + "   ")
-        self.toast_lbl.place(relx=0.5, rely=1.0, anchor="s", y=-14)
-        self.toast_lbl.lift()
-        if self._toast_job:
-            self.root.after_cancel(self._toast_job)
-        self._toast_job = self.root.after(ms, self.toast_lbl.place_forget)
+        try:
+            self.toast_lbl.configure(text="   " + text + "   ")
+            self.toast_lbl.place(relx=0.5, rely=1.0, anchor="s", y=-16)
+            self.toast_lbl.lift()
+            self.later("toast", ms, lambda: self.toast_lbl.place_forget())
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------ pages
+    def _page_now(self, f):
+        self.np = NowPlaying(f, self)
+        self.np.c.pack(fill="both", expand=True)
+
     def _page_search(self, f):
+        self.heading(f, "Search").pack(fill="x")
         top = ctk.CTkFrame(f, fg_color="transparent")
-        top.pack(fill="x")
-        self.search_entry = ctk.CTkEntry(top, placeholder_text="Search songs, artists, playlists…  or paste a link",
-                                         height=44, corner_radius=22, border_width=0, fg_color=CARD2,
-                                         text_color=FG, placeholder_text_color=FAINT, font=self.f_body)
+        top.pack(fill="x", pady=(8, 0))
+        self.search_entry = self.entry(top, "Search songs, artists, playlists…  or paste a YouTube link")
         self.search_entry.pack(side="left", fill="x", expand=True)
         self.search_entry.bind("<Return>", lambda e: self.do_search())
         self.pill(top, "Search", self.do_search, primary=True, icon="search").pack(side="left", padx=(10, 0))
@@ -1018,15 +1738,16 @@ class App:
         head = ctk.CTkFrame(f, fg_color="transparent")
         head.pack(fill="x", pady=(0, 14))
         self.icon_btn(head, "back", lambda: self.show(self.prev_page), size=18).pack(side="left", anchor="n")
-        self.coll_cover = ctk.CTkLabel(head, text="", width=150, height=150)
-        self.coll_cover.pack(side="left", padx=(6, 20))
+        self.coll_cover = ctk.CTkLabel(head, text="", width=160, height=160)
+        self.coll_cover.pack(side="left", padx=(6, 22))
         info = ctk.CTkFrame(head, fg_color="transparent")
         info.pack(side="left", fill="both", expand=True)
-        self.coll_kind = ctk.CTkLabel(info, text="PLAYLIST", font=self.f_small, text_color=ACCENT, anchor="w")
-        self.coll_kind.pack(anchor="w", pady=(14, 0))
-        self.coll_title = ctk.CTkLabel(info, text="", font=self.f_title, text_color=FG, anchor="w", justify="left")
+        self.coll_kind = ctk.CTkLabel(info, text="PLAYLIST", font=ctk.CTkFont(family=HEAD, size=12, weight="bold"),
+                                      text_color=T["accent"], anchor="w")
+        self.coll_kind.pack(anchor="w", pady=(16, 0))
+        self.coll_title = ctk.CTkLabel(info, text="", font=self.f_title, text_color=T["fg"], anchor="w", justify="left")
         self.coll_title.pack(anchor="w")
-        self.coll_sub = ctk.CTkLabel(info, text="", font=self.f_body, text_color=DIM, anchor="w")
+        self.coll_sub = ctk.CTkLabel(info, text="", font=self.f_body, text_color=T["dim"], anchor="w")
         self.coll_sub.pack(anchor="w")
         btns = ctk.CTkFrame(info, fg_color="transparent")
         btns.pack(anchor="w", pady=(12, 0))
@@ -1043,10 +1764,8 @@ class App:
     def _page_library(self, f):
         self.heading(f, "Library", "Your saved songs, playlists and albums.").pack(fill="x")
         row = ctk.CTkFrame(f, fg_color="transparent")
-        row.pack(fill="x", pady=(14, 0))
-        self.link_entry = ctk.CTkEntry(row, placeholder_text="Paste a YouTube / YouTube Music link (song, playlist or album) to save it",
-                                       height=42, corner_radius=21, border_width=0, fg_color=CARD2,
-                                       text_color=FG, placeholder_text_color=FAINT, font=self.f_body)
+        row.pack(fill="x", pady=(12, 0))
+        self.link_entry = self.entry(row, "Paste a YouTube / YouTube Music link (song, playlist or album) to save it")
         self.link_entry.pack(side="left", fill="x", expand=True)
         self.link_entry.bind("<Return>", lambda e: self.add_link())
         self.pill(row, "Save link", self.add_link, primary=True, icon="link").pack(side="left", padx=(10, 0))
@@ -1060,7 +1779,7 @@ class App:
         top = ctk.CTkFrame(f, fg_color="transparent")
         top.pack(fill="x")
         self.heading(top, "Queue", "Double-click to jump, Delete to remove.").pack(side="left")
-        self.pill(top, "Clear", self.clear_queue).pack(side="right", anchor="s")
+        self.pill(top, "Clear", self.clear_queue, icon="trash").pack(side="right", anchor="s")
         self.q_list = ItemList(f, self, lambda i, it: self.play_index(i), extra_heading="TIME",
                                menu=lambda i, it: [("Play", lambda: self.play_index(i)),
                                                    ("Remove from queue", lambda: self._queue_remove(i)),
@@ -1068,85 +1787,149 @@ class App:
                                                    ("Save to library", lambda: self.save_item(it)),
                                                    ("Copy link", lambda: self.copy_link(it))],
                                on_delete=self._queue_remove)
-        self.q_list.pack(fill="both", expand=True, pady=(14, 0))
+        self.q_list.pack(fill="both", expand=True, pady=(12, 0))
 
-    def _page_eq(self, f):
-        self.heading(f, "Equalizer", "Shape the sound. Changes apply instantly.").pack(fill="x")
-        card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
-        card.pack(fill="x", pady=(18, 0))
-        bar = ctk.CTkFrame(card, fg_color="transparent")
-        bar.pack(fill="x", padx=22, pady=(18, 6))
-        self.eq_switch = ctk.CTkSwitch(bar, text="Enabled", font=self.f_bold, text_color=FG, progress_color=ACCENT,
-                                       command=self._eq_toggle)
+    def _page_eq(self, outer):
+        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+                                   scrollbar_button_hover_color=T["hover"])
+        f.pack(fill="both", expand=True)
+        top = ctk.CTkFrame(f, fg_color="transparent")
+        top.pack(fill="x")
+        self.heading(top, "Equalizer", "Drag the points. Double-click resets a point. Scroll to fine-tune.").pack(
+            side="left")
+        self.eq_switch = self.switch(top, "Sound effects on", self._eq_toggle)
         if self.s["eq_enabled"]:
             self.eq_switch.select()
-        self.eq_switch.pack(side="left")
-        ctk.CTkLabel(bar, text="Preset", font=self.f_body, text_color=DIM).pack(side="left", padx=(28, 8))
-        self.eq_preset = ctk.CTkOptionMenu(bar, values=list(EQ_PRESETS) + ["Custom"], command=self.apply_preset,
-                                           fg_color=CARD2, button_color=CARD2, button_hover_color=HOVER,
-                                           dropdown_fg_color=CARD2, dropdown_hover_color=HOVER,
-                                           text_color=FG, dropdown_text_color=FG, font=self.f_body,
-                                           dropdown_font=self.f_body, corner_radius=10, width=160)
+        self.eq_switch.pack(side="right", anchor="n", pady=(10, 0))
+
+        bar = ctk.CTkFrame(f, fg_color="transparent")
+        bar.pack(fill="x", pady=(6, 10))
+        ctk.CTkLabel(bar, text="PRESET", font=ctk.CTkFont(family=HEAD, size=12, weight="bold"),
+                     text_color=T["faint"]).pack(side="left", padx=(2, 10))
+        self.eq_preset = ctk.CTkOptionMenu(bar, values=self.preset_names(), command=self.apply_preset,
+                                           fg_color=T["card2"], button_color=T["card2"], button_hover_color=T["hover"],
+                                           dropdown_fg_color=T["card2"], dropdown_hover_color=T["hover"],
+                                           text_color=T["fg"], dropdown_text_color=T["fg"], font=self.f_bold,
+                                           dropdown_font=self.f_body, corner_radius=12, width=190, height=36)
         self.eq_preset.pack(side="left")
+        self.pill(bar, "Save preset", self.save_preset, icon="save").pack(side="left", padx=(10, 0))
+        self.eq_del = self.pill(bar, "Delete", self.delete_preset, icon="trash")
         self.pill(bar, "Reset", lambda: self.apply_preset("Flat")).pack(side="right")
 
-        bands = ctk.CTkFrame(card, fg_color="transparent")
-        bands.pack(fill="x", padx=16, pady=(6, 18))
-        self.eq_sliders, self.eq_vals = [], []
-        for i, lab in enumerate(EQ_LABELS):
-            bands.grid_columnconfigure(i, weight=1)
-            v = ctk.CTkLabel(bands, text="", font=self.f_small, text_color=DIM)
-            v.grid(row=0, column=i, pady=(0, 4))
-            s = ctk.CTkSlider(bands, from_=-EQ_RANGE, to=EQ_RANGE, number_of_steps=EQ_RANGE * 4,
-                              orientation="vertical", height=200,
-                              width=18, progress_color=ACCENT, button_color=FG, button_hover_color="white",
-                              fg_color=CARD2, command=lambda val, i=i: self._eq_slider(i, val))
-            s.grid(row=1, column=i)
-            ctk.CTkLabel(bands, text=lab, font=self.f_small, text_color=FAINT).grid(row=2, column=i, pady=(6, 0))
-            self.eq_sliders.append(s)
-            self.eq_vals.append(v)
-        knobs = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
-        knobs.pack(fill="x", pady=(14, 0))
+        cv = self.card(f)
+        cv.pack(fill="x")
+        self.eqc = EqCurve(cv, self)
+        self.eqc.c.pack(fill="x", padx=10, pady=10)
+
+        knobs = self.card(f)
+        knobs.pack(fill="x", pady=(12, 0))
         self.eq_knobs = {}
-        for col, (key, label, lo, hi, hint) in enumerate((
-                ("eq_bass", "Bass boost", 0, 15, "deep low-shelf"),
-                ("eq_treble", "Treble", -12, 12, "air & clarity"),
-                ("eq_preamp", "Preamp", -12, 12, "overall level"))):
-            knobs.grid_columnconfigure(col, weight=1, uniform="k")
+        spec = (("eq_bass", "Bass boost", 0, 15, "deep low-shelf", " dB"),
+                ("eq_treble", "Treble", -12, 12, "air & clarity", " dB"),
+                ("eq_preamp", "Preamp", -12, 12, "overall level", " dB"),
+                ("eq_width", "Stereo width", 0, 2.5, "narrow ↔ wide", "x"))
+        for k, (key, label, lo, hi, hint, unit) in enumerate(spec):
+            knobs.grid_columnconfigure(k % 2, weight=1, uniform="k")
             box = ctk.CTkFrame(knobs, fg_color="transparent")
-            box.grid(row=0, column=col, sticky="ew", padx=20, pady=14)
+            box.grid(row=k // 2, column=k % 2, sticky="ew", padx=22, pady=(14 if k < 2 else 4, 14 if k >= 2 else 4))
             top = ctk.CTkFrame(box, fg_color="transparent")
             top.pack(fill="x")
-            ctk.CTkLabel(top, text=label, font=self.f_bold, text_color=FG).pack(side="left")
-            ctk.CTkLabel(top, text="  " + hint, font=self.f_small, text_color=FAINT).pack(side="left")
-            val = ctk.CTkLabel(top, text="", font=self.f_bold, text_color=ACCENT)
+            ctk.CTkLabel(top, text=label, font=self.f_bold, text_color=T["fg"]).pack(side="left")
+            ctk.CTkLabel(top, text="  " + hint, font=self.f_small, text_color=T["faint"]).pack(side="left")
+            val = ctk.CTkLabel(top, text="", font=ctk.CTkFont(family=HEAD, size=14, weight="bold"),
+                               text_color=T["accent"])
             val.pack(side="right")
-            sl = ctk.CTkSlider(box, from_=lo, to=hi, number_of_steps=(hi - lo) * 2, height=16, progress_color=ACCENT,
-                               button_color=FG, button_hover_color="white", fg_color=CARD2,
-                               command=lambda v, k=key: self._eq_knob(k, v))
+            steps = int((hi - lo) * (2 if unit == " dB" else 20))
+            sl = self.slider(box, lo, hi, lambda v, kk=key: self._eq_knob(kk, v), number_of_steps=steps, height=18)
             sl.pack(fill="x", pady=(6, 0))
-            self.eq_knobs[key] = (sl, val)
-        ctk.CTkLabel(f, text="Bands in Hz, values in dB. A built-in limiter stops loud boosts from distorting.",
-                     font=self.f_small, text_color=FAINT).pack(anchor="w", pady=(10, 0))
+            self.eq_knobs[key] = (sl, val, unit)
+
+        fx = self.card(f)
+        fx.pack(fill="x", pady=(12, 0))
+        row = ctk.CTkFrame(fx, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=14)
+        self.sw_level = self.switch(row, "Volume leveler  (every song equally loud)",
+                                    lambda: self._eq_fx("eq_leveler", self.sw_level))
+        self.sw_level.pack(side="left")
+        self.sw_cross = self.switch(row, "Headphone crossfeed  (less fatiguing)",
+                                    lambda: self._eq_fx("eq_crossfeed", self.sw_cross))
+        self.sw_cross.pack(side="left", padx=(30, 0))
+        for sw, key in ((self.sw_level, "eq_leveler"), (self.sw_cross, "eq_crossfeed")):
+            if self.s[key]:
+                sw.select()
+        ctk.CTkLabel(f, text="The curve shows exactly what the filters do. The bars behind it are the live spectrum of "
+                     "the music. A built-in limiter prevents distortion from big boosts.",
+                     font=self.f_small, text_color=T["faint"], wraplength=820, justify="left").pack(anchor="w", pady=(10, 0))
         self._eq_sync_ui()
 
-    def _page_account(self, outer):
-        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=CARD2,
-                                   scrollbar_button_hover_color=HOVER)
+    def _page_settings(self, outer):
+        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+                                   scrollbar_button_hover_color=T["hover"])
         f.pack(fill="both", expand=True)
-        self.heading(f, "Account").pack(fill="x")
-        self.acct_card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
-        self.acct_card.pack(fill="x", pady=(16, 0))
-        self.acct_status = ctk.CTkLabel(self.acct_card, text="", font=self.f_h2, text_color=FG, anchor="w")
-        self.acct_status.pack(fill="x", padx=22, pady=(18, 4))
+        self.heading(f, "Settings").pack(fill="x")
+
+        # appearance
+        ap = self.card(f)
+        ap.pack(fill="x", pady=(8, 0))
+        ctk.CTkLabel(ap, text="Theme", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
+                                                                                           pady=(16, 8))
+        grid = ctk.CTkFrame(ap, fg_color="transparent")
+        grid.pack(fill="x", padx=16, pady=(0, 16))
+        for i, (name, th) in enumerate(THEMES.items()):
+            grid.grid_columnconfigure(i % 5, weight=1, uniform="t")
+            cur = name == self.s["theme"]
+            tile = ctk.CTkFrame(grid, fg_color=th["card"], corner_radius=14, border_width=2,
+                                border_color=T["accent"] if cur else mix(T["card"], T["fg"], .08))
+            tile.grid(row=i // 5, column=i % 5, padx=6, pady=6, sticky="ew")
+            sw = self._theme_swatch(th)
+            lbl_img = ctk.CTkLabel(tile, text="", image=ctk.CTkImage(sw, sw, size=(150, 64)))
+            lbl_img.pack(padx=8, pady=(8, 4))
+            lbl = ctk.CTkLabel(tile, text=("✓ " if cur else "") + name, font=self.f_bold, text_color=th["fg"])
+            lbl.pack(pady=(0, 8))
+            for wd in (tile, lbl_img, lbl):
+                wd.bind("<Button-1>", lambda e, n=name: self.apply_theme(n))
+                wd.configure(cursor="hand2")
+
+        # overlay & visuals
+        ov = self.card(f)
+        ov.pack(fill="x", pady=(12, 0))
+        ctk.CTkLabel(ov, text="Overlay & visuals", font=self.f_h2, text_color=T["fg"], anchor="w").pack(
+            fill="x", padx=22, pady=(16, 6))
+        row = ctk.CTkFrame(ov, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=4)
+        self.pill(row, "Show / hide overlay", self.toggle_overlay, primary=True, icon="overlay").pack(side="left")
+        ctk.CTkLabel(row, text="Overlay opacity", font=self.f_body, text_color=T["dim"]).pack(side="left", padx=(24, 8))
+        self.ov_alpha = self.slider(row, 0.4, 1.0, lambda v: self.set_overlay_alpha(float(v)), number_of_steps=12,
+                                    width=180)
+        self.ov_alpha.set(self.s["overlay_alpha"])
+        self.ov_alpha.pack(side="left")
+        self.sw_viz = self.switch(ov, "Live spectrum visualizer (uses ~1% CPU)", self._toggle_viz)
+        self.sw_ovstart = self.switch(ov, "Open the overlay when YTM Lite starts",
+                                      lambda: self._set("overlay_on", bool(self.sw_ovstart.get())))
+        self.sw_np = self.switch(ov, "Start on the Now Playing screen",
+                                 lambda: self._set("start_page", "now" if self.sw_np.get() else "search"))
+        for sw, on in ((self.sw_viz, self.s["visualizer"]), (self.sw_ovstart, self.s["overlay_on"]),
+                       (self.sw_np, self.s.get("start_page") == "now")):
+            if on:
+                sw.select()
+            sw.pack(anchor="w", padx=22, pady=4)
+        ctk.CTkLabel(ov, text="Global hotkeys (work in games and other apps):  Ctrl+Shift+O overlay · Ctrl+Shift+Space "
+                     "play/pause · Ctrl+Shift+→ / ← next/previous · media keys",
+                     font=self.f_small, text_color=T["faint"], anchor="w", justify="left", wraplength=820).pack(
+            fill="x", padx=22, pady=(6, 16))
+
+        # account
+        self.acct_card = self.card(f)
+        self.acct_card.pack(fill="x", pady=(12, 0))
+        self.acct_status = ctk.CTkLabel(self.acct_card, text="", font=self.f_h2, text_color=T["fg"], anchor="w")
+        self.acct_status.pack(fill="x", padx=22, pady=(16, 4))
         self.acct_connected = ctk.CTkFrame(self.acct_card, fg_color="transparent")
         ctk.CTkLabel(self.acct_connected, text="Your playlists and Liked songs are in Library → From your account.",
-                     font=self.f_body, text_color=DIM, anchor="w").pack(anchor="w")
+                     font=self.f_body, text_color=T["dim"], anchor="w").pack(anchor="w")
         b = ctk.CTkFrame(self.acct_connected, fg_color="transparent")
         b.pack(anchor="w", pady=(12, 0))
         self.pill(b, "Open my library", self._open_account_library, primary=True, icon="library").pack(side="left")
         self.pill(b, "Disconnect", self.disconnect_account).pack(side="left", padx=8)
-
         self.acct_form = ctk.CTkFrame(self.acct_card, fg_color="transparent")
         steps = ("See your own playlists and Liked songs. Takes about a minute:\n"
                  "  1.  Open  music.youtube.com  in your browser (Chrome, Edge, Firefox…) and sign in.\n"
@@ -1156,35 +1939,52 @@ class App:
                  "        (bash or cmd, either works; Copy request headers works too).\n"
                  "  5.  Click in the box below, press Ctrl+V, then Connect.\n"
                  "Your login stays on this PC (in your user folder) and is only ever sent to YouTube.")
-        ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=DIM, anchor="w",
+        ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=T["dim"], anchor="w",
                      justify="left").pack(anchor="w")
-        self.acct_text = ctk.CTkTextbox(self.acct_form, height=90, fg_color=CARD2, text_color=FG, corner_radius=10,
-                                        font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11),
-                                        border_width=0)
+        self.acct_text = ctk.CTkTextbox(self.acct_form, height=90, fg_color=T["card2"], text_color=T["fg"],
+                                        corner_radius=12, border_width=0,
+                                        font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11))
         self.acct_text.pack(fill="x", pady=(12, 10))
         row = ctk.CTkFrame(self.acct_form, fg_color="transparent")
         row.pack(fill="x")
         self.acct_btn = self.pill(row, "Connect", self.connect_account, primary=True, icon="account")
         self.acct_btn.pack(side="left")
-        self.acct_err = ctk.CTkLabel(row, text="", font=self.f_body, text_color=ACCENT_H, anchor="w",
+        self.acct_err = ctk.CTkLabel(row, text="", font=self.f_body, text_color=T["accent"], anchor="w",
                                      justify="left", wraplength=560)
         self.acct_err.pack(side="left", padx=14, fill="x", expand=True)
 
-        card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=16)
-        card.pack(fill="x", pady=(16, 0))
-        ctk.CTkLabel(card, text="App", font=self.f_h2, text_color=FG, anchor="w").pack(fill="x", padx=22, pady=(16, 8))
-        self.sw_tray = ctk.CTkSwitch(card, text="Closing the window keeps it playing in the system tray",
-                                     font=self.f_body, text_color=FG, progress_color=ACCENT,
-                                     command=lambda: self._set("close_to_tray", bool(self.sw_tray.get())))
-        self.sw_auto = ctk.CTkSwitch(card, text="Autoplay similar songs when the queue ends",
-                                     font=self.f_body, text_color=FG, progress_color=ACCENT,
-                                     command=lambda: self._set("autoplay", bool(self.sw_auto.get())))
+        # app
+        card = self.card(f)
+        card.pack(fill="x", pady=(12, 0))
+        ctk.CTkLabel(card, text="App", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
+                                                                                         pady=(16, 8))
+        self.sw_tray = self.switch(card, "Closing the window keeps it playing in the system tray",
+                                   lambda: self._set("close_to_tray", bool(self.sw_tray.get())))
+        self.sw_auto = self.switch(card, "Autoplay similar songs when the queue ends",
+                                   lambda: self._set("autoplay", bool(self.sw_auto.get())))
         for sw, key in ((self.sw_tray, "close_to_tray"), (self.sw_auto, "autoplay")):
             if self.s[key]:
                 sw.select()
             sw.pack(anchor="w", padx=22, pady=4)
-        ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=FAINT,
+        ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=T["faint"],
                      anchor="w").pack(fill="x", padx=22, pady=(6, 16))
+
+    def _theme_swatch(self, th):
+        w, h = 300, 128
+        im = Image.new("RGB", (w, h), th["bg"])
+        d = ImageDraw.Draw(im)
+        d.rectangle([0, 0, 70, h], fill=th["side"])
+        for i in range(3):
+            d.rounded_rectangle([12, 22 + i * 26, 58, 34 + i * 26], radius=6,
+                                fill=th["accent"] if i == 0 else th["card2"])
+        d.rounded_rectangle([84, 16, w - 14, 70], radius=10, fill=th["card"])
+        g = gradient(w - 120, 10, th["accent"], th["accent2"])
+        im.paste(g, (100, 38))
+        for i in range(14):
+            hh = 10 + (i * 37 % 40)
+            col = mix(th["accent"], th["accent2"], i / 13)
+            d.rounded_rectangle([90 + i * 14, h - 12 - hh, 98 + i * 14, h - 12], radius=3, fill=col)
+        return rounded(im, 16)
 
     def _set(self, key, val):
         self.s[key] = val
@@ -1192,24 +1992,29 @@ class App:
 
     # ------------------------------------------------ player bar
     def _build_player(self):
-        p = self.player = ctk.CTkFrame(self.root, fg_color=SIDEBAR, corner_radius=0, height=92)
+        p = self.player = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=0, height=100)
         p.grid(row=1, column=0, columnspan=2, sticky="ew")
         p.grid_propagate(False)
+        line = gradient(1600, 2, T["accent"], T["accent2"])
+        self._line_img = ctk.CTkImage(line, line, size=(4000, 2))
+        self._line = ctk.CTkLabel(p, text="", image=self._line_img, height=2)
         p.grid_columnconfigure(0, weight=3, uniform="p")
         p.grid_columnconfigure(1, weight=4, uniform="p")
         p.grid_columnconfigure(2, weight=3, uniform="p")
         p.grid_rowconfigure(0, weight=1)
 
         left = ctk.CTkFrame(p, fg_color="transparent")
-        left.grid(row=0, column=0, sticky="w", padx=16)
-        self._ph = placeholder_cover(112)
-        self.cover = ctk.CTkLabel(left, text="", image=ctk.CTkImage(self._ph, self._ph, size=(56, 56)))
+        left.grid(row=0, column=0, sticky="w", padx=18)
+        self.cover = ctk.CTkLabel(left, text="", width=60, height=60, cursor="hand2")
         self.cover.pack(side="left")
+        self.cover.bind("<Button-1>", lambda e: self.show("now"))
         tx = ctk.CTkFrame(left, fg_color="transparent")
         tx.pack(side="left", padx=12)
-        self.now_title = ctk.CTkLabel(tx, text="Nothing playing", font=self.f_bold, text_color=FG, anchor="w", height=20)
+        self.now_title = ctk.CTkLabel(tx, text="Nothing playing", font=ctk.CTkFont(family=HEAD, size=15, weight="bold"),
+                                      text_color=T["fg"], anchor="w", height=20, cursor="hand2")
         self.now_title.pack(anchor="w")
-        self.now_artist = ctk.CTkLabel(tx, text="Pick a song to start", font=self.f_small, text_color=DIM,
+        self.now_title.bind("<Button-1>", lambda e: self.show("now"))
+        self.now_artist = ctk.CTkLabel(tx, text="Pick a song to start", font=self.f_small, text_color=T["dim"],
                                        anchor="w", height=18)
         self.now_artist.pack(anchor="w")
 
@@ -1219,44 +2024,47 @@ class App:
         ctl.pack()
         self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=18)
         self.btn_shuffle.pack(side="left", padx=4)
-        self.icon_btn(ctl, "prev", self.prev, size=20, color=FG).pack(side="left", padx=4)
-        self.play_imgs = {}
-        for n in ("play", "pause"):
-            for hov, bg in ((False, FG), (True, "#ffffff")):
-                im = round_button(n, 44, bg=bg)
-                self.play_imgs[(n, hov)] = ctk.CTkImage(im, im, size=(44, 44))
-        self.btn_play = ctk.CTkLabel(ctl, text="", image=self.play_imgs[("play", False)], cursor="hand2")
+        self.icon_btn(ctl, "prev", self.prev, size=20, color=T["fg"]).pack(side="left", padx=2)
+        self.btn_play = ctk.CTkLabel(ctl, text="", cursor="hand2")
+        self.btn_play.pack(side="left", padx=0)
         self.btn_play.bind("<Button-1>", lambda e: self.toggle())
-        self.btn_play.bind("<Enter>", lambda e: self._play_hover(True))
-        self.btn_play.bind("<Leave>", lambda e: self._play_hover(False))
-        self._play_icon, self._play_hot = "play", False
-        self.btn_play.pack(side="left", padx=8)
-        self.icon_btn(ctl, "next", self.next, size=20, color=FG).pack(side="left", padx=4)
+        self.icon_btn(ctl, "next", self.next, size=20, color=T["fg"]).pack(side="left", padx=2)
         self.btn_repeat = self.icon_btn(ctl, "repeat", self.cycle_repeat, size=18)
         self.btn_repeat.pack(side="left", padx=4)
         prog = ctk.CTkFrame(mid, fg_color="transparent")
-        prog.pack(fill="x", pady=(4, 0))
-        self.t_pos = ctk.CTkLabel(prog, text="0:00", font=self.f_small, text_color=DIM, width=44, anchor="e")
+        prog.pack(fill="x", pady=(0, 6))
+        self.t_pos = ctk.CTkLabel(prog, text="0:00", font=self.f_num, text_color=T["dim"], width=46, anchor="e")
         self.t_pos.pack(side="left")
-        self.seek = ctk.CTkSlider(prog, from_=0, to=1, height=14, progress_color=FG, fg_color=CARD2,
-                                  button_color=FG, button_hover_color="white", command=self._seek_changed)
+        self.seek = self.slider(prog, 0, 1, self._seek_changed, height=14, button_length=0)
         self.seek.set(0)
         self.seek.pack(side="left", fill="x", expand=True, padx=8)
-        self.t_dur = ctk.CTkLabel(prog, text="0:00", font=self.f_small, text_color=DIM, width=44, anchor="w")
+        self.t_dur = ctk.CTkLabel(prog, text="0:00", font=self.f_num, text_color=T["dim"], width=46, anchor="w")
         self.t_dur.pack(side="left")
 
-        right = self.right = ctk.CTkFrame(p, fg_color="transparent")
-        right.grid(row=0, column=2, sticky="e", padx=16)
+        right = ctk.CTkFrame(p, fg_color="transparent")
+        right.grid(row=0, column=2, sticky="e", padx=18)
         self.icon_btn(right, "eq", lambda: self.show("eq"), size=18).pack(side="left")
         self.icon_btn(right, "queue", lambda: self.show("queue"), size=18).pack(side="left")
         self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=18)
         self.btn_mute.pack(side="left", padx=(6, 0))
-        self.vol = ctk.CTkSlider(right, from_=0, to=100, width=110, height=14, progress_color=FG, fg_color=CARD2,
-                                 button_color=FG, button_hover_color="white", command=self._vol_changed)
+        self.vol = self.slider(right, 0, 100, self._vol_changed, width=110, height=14)
         self.vol.set(self.s["volume"])
         self.vol.pack(side="left", padx=(0, 6))
-        self.icon_btn(right, "mini", self.toggle_mini, size=18).pack(side="left")
+        self.btn_ov = self.icon_btn(right, "overlay", self.toggle_overlay, size=18)
+        self.btn_ov.pack(side="left")
+        self._line.place(x=0, y=0, relwidth=1)
+        self._line.lift()
+        self._play_icon = None
+        self._set_play_icon("play")
         self._sync_mode_buttons()
+        self._refresh_now()
+
+    def _set_play_icon(self, name):
+        if self._play_icon != name:
+            self._play_icon = name
+            self.btn_play.configure(image=self.round_play_img(name, 44))
+        if self.overlay:
+            self.overlay.set_playing(name == "pause")
 
     # ------------------------------------------------ keys
     def _keys(self):
@@ -1278,12 +2086,58 @@ class App:
         r.bind_all("<Control-Left>", lambda e: None if typing(e) else self.prev())
         r.bind_all("<Control-Up>", lambda e: self._vol_step(5))
         r.bind_all("<Control-Down>", lambda e: self._vol_step(-5))
-        r.bind_all("<Control-m>", lambda e: self.toggle_mini())
+        r.bind_all("<Control-m>", lambda e: self.toggle_overlay())
 
     def _focus_search(self):
         self.show("search")
         self.search_entry.focus_set()
         self.search_entry.select_range(0, "end")
+
+    # ------------------------------------------------ themes
+    def apply_theme(self, name):
+        if name not in THEMES:
+            return
+        log(f"theme -> {name}")
+        self.s["theme"] = name
+        apply_theme_globals(name)
+        ov = self.overlay is not None
+        if self.overlay:
+            self.overlay.destroy()
+            self.overlay = None
+        for j in list(self._jobs.values()):
+            try:
+                self.root.after_cancel(j)
+            except Exception:
+                pass
+        self._jobs.clear()
+        state = {"page": self.page if self.page != "collection" else self.prev_page,
+                 "coll": self.page == "collection", "q": self.search_entry.get(), "kind": self.search_kind.get(),
+                 "lib": self.lib_tab.get()}
+        for w in list(self.root.winfo_children()):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        self.ic.clear()
+        self.page = None
+        self._styles()
+        self._set_window_icon()
+        self._build()
+        if state["q"]:
+            self.search_entry.insert(0, state["q"])
+        self.search_kind.set(state["kind"])
+        self.lib_tab.set(state["lib"])
+        if self.search_results:
+            self.search_list.set(self.search_results)
+        if state["coll"] and self.coll:
+            self._render_collection()
+            self.show(state["page"])
+            self.show("collection")
+        else:
+            self.show(state["page"] or "settings")
+        if ov:
+            self.toggle_overlay()
+        self.save_settings()
 
     # ------------------------------------------------ search / items
     def do_search(self):
@@ -1306,6 +2160,7 @@ class App:
         def done(items):
             if self._search_token is not token:
                 return
+            self.search_results = items
             if items:
                 self.search_list.set(items)
             else:
@@ -1338,18 +2193,20 @@ class App:
         self.root.clipboard_append(link_for(item))
         self.toast("Link copied")
 
-    # ------------------------------------------------ collections (playlists / albums)
+    # ------------------------------------------------ collections
     def fetch_collection(self, kind, cid):
         yt = self.yt()
         if kind == "album":
             a = yt.get_album(cid)
             thumb = pick_thumb(a.get("thumbnails"), 300)
             tracks = [t for t in (track_from(x, thumb) for x in a.get("tracks", [])) if t]
+            for t in tracks:
+                t["album"] = t.get("album") or a.get("title", "")
             artists = ", ".join(x.get("name", "") for x in (a.get("artists") or []))
             sub = " · ".join(x for x in (artists, str(a.get("year") or ""), f"{len(tracks)} songs") if x)
             return {"kind": "album", "id": cid, "title": a.get("title") or "Album", "artist": artists,
                     "dur": str(a.get("year") or "Album"), "thumb": thumb, "sub": sub, "tracks": tracks}
-        if cid.startswith("RD"):  # auto-generated mixes are not real playlists
+        if cid.startswith("RD"):
             wp = yt.get_watch_playlist(playlistId=cid, limit=100)
             tracks = [t for t in (track_from(x) for x in wp.get("tracks", [])) if t]
             thumb = tracks[0]["thumb"] if tracks else None
@@ -1368,33 +2225,40 @@ class App:
                 "dur": f"{len(tracks)} songs", "thumb": thumb, "sub": sub, "tracks": tracks}
 
     def open_collection(self, item):
-        self.coll = {"item": dict(item), "tracks": []}
-        self.coll_kind.configure(text=item["kind"].upper())
-        self.coll_title.configure(text=short(item.get("title"), 48))
-        self.coll_sub.configure(text=item.get("artist") or "")
-        self._set_cover(self.coll_cover, item.get("thumb"), 150)
-        self._sync_save_btn()
-        self.coll_list.message("Loading…")
+        self.coll = {"item": dict(item), "tracks": [], "sub": item.get("artist") or "", "loading": True}
+        self._render_collection()
         self.show("collection")
         target = self.coll
 
         def done(data):
             if self.coll is not target:
                 return
-            target["tracks"] = data["tracks"]
+            target.update(tracks=data["tracks"], sub=data.get("sub", ""), loading=False)
             target["item"].update({k: data[k] for k in ("title", "artist", "dur", "thumb") if data.get(k)})
-            self.coll_title.configure(text=short(data["title"], 48))
-            self.coll_sub.configure(text=data.get("sub", ""))
-            if data.get("thumb") and data["thumb"] != item.get("thumb"):
-                self._set_cover(self.coll_cover, data["thumb"], 150)
             self.update_saved(target["item"])
-            if data["tracks"]:
-                self.coll_list.set(data["tracks"])
-            else:
-                self.coll_list.message("This is empty or unavailable.")
+            self._render_collection()
 
-        self.task(lambda: self.fetch_collection(item["kind"], item["id"]), done,
-                  fail=lambda m: self.coll_list.message(f"Couldn't load: {m}"))
+        def fail(m):
+            if self.coll is target:
+                target["loading"] = False
+                self.coll_list.message(f"Couldn't load: {m}")
+
+        self.task(lambda: self.fetch_collection(item["kind"], item["id"]), done, fail)
+
+    def _render_collection(self):
+        c = self.coll
+        it = c["item"]
+        self.coll_kind.configure(text=it["kind"].upper())
+        self.coll_title.configure(text=short(it.get("title"), 44))
+        self.coll_sub.configure(text=c.get("sub", ""))
+        self._set_cover(self.coll_cover, it.get("thumb"), 160)
+        self._sync_save_btn()
+        if c.get("loading"):
+            self.coll_list.message("Loading…")
+        elif c["tracks"]:
+            self.coll_list.set(c["tracks"])
+        else:
+            self.coll_list.message("This is empty or unavailable.")
 
     def play_collection(self, start=0, shuffle=False):
         if not self.coll or not self.coll["tracks"]:
@@ -1470,7 +2334,7 @@ class App:
             return
         saved = self.is_saved(self.coll["item"])
         self.coll_save.configure(text="Saved" if saved else "Save",
-                                 image=self.icon("heart", ACCENT if saved else FG, 16))
+                                 image=self.icon("heart", T["accent"] if saved else T["fg"], 16))
 
     def refresh_library(self):
         lst = self.lib_list
@@ -1481,7 +2345,7 @@ class App:
                 lst.message("Nothing saved yet. Right-click anything → Save to library, or paste a link above.")
             return
         if not self.authed:
-            lst.message("Connect your YouTube Music account on the Account page to see your playlists here.")
+            lst.message("Connect your YouTube Music account in Settings to see your playlists here.")
             return
         lst.message("Loading your playlists…")
 
@@ -1548,7 +2412,7 @@ class App:
     # ------------------------------------------------ account
     def refresh_account_badge(self):
         self.acct_badge.configure(text="●  Account connected" if self.authed else "○  Not signed in",
-                                  text_color=DIM if self.authed else FAINT)
+                                  text_color=T["accent"] if self.authed else T["faint"])
 
     def refresh_account(self):
         self.acct_connected.pack_forget()
@@ -1568,16 +2432,15 @@ class App:
         except ValueError as e:
             self.acct_err.configure(text=str(e))
             return
-        self.acct_err.configure(text="", text_color=DIM)
+        self.acct_err.configure(text="")
         self.acct_btn.configure(state="disabled", text="Connecting…")
         tmp = AUTH_FILE + ".new"
 
         def work():
-            # 'authorization' marks this as a browser login; ytmusicapi recomputes the real value per request
             ytmusicapi.setup(filepath=tmp, headers_raw=f"cookie: {cookie}\nx-goog-authuser: {authuser}\n"
                                                        f"authorization: SAPISIDHASH 0_0")
             try:
-                YTMusic(tmp).get_library_playlists(limit=1)  # proves the login works
+                YTMusic(tmp).get_library_playlists(limit=1)
             except Exception as e:
                 log("login check failed\n" + traceback.format_exc())
                 raise RuntimeError("YouTube didn't accept that login. Make sure you're signed in on "
@@ -1600,7 +2463,7 @@ class App:
             except OSError:
                 pass
             self.acct_btn.configure(state="normal", text="Connect")
-            self.acct_err.configure(text=m, text_color=ACCENT_H)
+            self.acct_err.configure(text=m)
 
         self.task(work, done, fail)
 
@@ -1619,44 +2482,64 @@ class App:
         self.show("library")
 
     # ------------------------------------------------ equalizer
+    def preset_names(self):
+        return list(EQ_PRESETS) + list(self.s["eq_custom"]) + ["Custom"]
+
     def _eq_sync_ui(self):
-        for s, v, g in zip(self.eq_sliders, self.eq_vals, self.s["eq_gains"]):
-            s.set(g)
-            v.configure(text=f"{g:+.1f}" if abs(g) >= 0.05 else "0")
-        for key, (sl, val) in self.eq_knobs.items():
-            sl.set(self.s[key])
-            val.configure(text=f"{self.s[key]:+.1f} dB" if abs(self.s[key]) >= 0.05 else "0 dB")
+        for key, (sl, val, unit) in self.eq_knobs.items():
+            v = self.s[key]
+            sl.set(v)
+            val.configure(text=(f"{v:.2f}x" if unit == "x" else (f"{v:+.1f} dB" if abs(v) >= 0.05 else "0 dB")))
+        self.eq_preset.configure(values=self.preset_names())
         self.eq_preset.set(self.s.get("eq_preset", "Flat"))
+        if self.s.get("eq_preset") in self.s["eq_custom"]:
+            self.eq_del.pack(side="left", padx=(8, 0))
+        else:
+            self.eq_del.pack_forget()
+        self.eqc.redraw()
 
     def _eq_changed(self, custom=True):
         if custom:
             self.s["eq_preset"] = "Custom"
             self.eq_preset.set("Custom")
+            self.eq_del.pack_forget()
         if not self.s["eq_enabled"]:
             self.s["eq_enabled"] = True
             self.eq_switch.select()
-        if self._eq_job:
-            self.root.after_cancel(self._eq_job)
-        self._eq_job = self.root.after(150, self.apply_eq)
+        self.later("eq", 140, self.apply_eq)
 
-    def _eq_slider(self, i, val):
-        g = self.s["eq_gains"][i] = round(float(val), 1)
-        self.eq_vals[i].configure(text=f"{g:+.1f}" if abs(g) >= 0.05 else "0")
+    def eq_set_band(self, i, g):
+        if abs(self.s["eq_gains"][i] - g) < 0.01:
+            return
+        self.s["eq_gains"][i] = float(g)
+        self.eqc._draw_curve()
         self._eq_changed()
 
     def _eq_knob(self, key, val):
-        v = self.s[key] = round(float(val), 1)
-        self.eq_knobs[key][1].configure(text=f"{v:+.1f} dB" if abs(v) >= 0.05 else "0 dB")
-        self._eq_changed(custom=key != "eq_preamp")
+        v = self.s[key] = round(float(val), 2)
+        sl, lbl, unit = self.eq_knobs[key]
+        lbl.configure(text=(f"{v:.2f}x" if unit == "x" else (f"{v:+.1f} dB" if abs(v) >= 0.05 else "0 dB")))
+        if key in ("eq_bass", "eq_treble"):
+            self.eqc._draw_curve()
+        self._eq_changed(custom=key in ("eq_bass", "eq_treble"))
+
+    def _eq_fx(self, key, sw):
+        self.s[key] = bool(sw.get())
+        self._eq_changed(custom=False)
 
     def _eq_toggle(self):
         self.s["eq_enabled"] = bool(self.eq_switch.get())
+        self.eqc._draw_curve()
         self.apply_eq()
 
     def apply_preset(self, name):
         if name == "Custom":
             return
-        bands, bass, treble = EQ_PRESETS[name]
+        if name in self.s["eq_custom"]:
+            p = self.s["eq_custom"][name]
+            bands, bass, treble = p["bands"], p["bass"], p["treble"]
+        else:
+            bands, bass, treble = EQ_PRESETS[name]
         self.s["eq_gains"] = [float(x) for x in bands]
         self.s["eq_bass"], self.s["eq_treble"] = float(bass), float(treble)
         self.s["eq_preset"] = name
@@ -1666,12 +2549,87 @@ class App:
         self._eq_sync_ui()
         self.apply_eq()
 
-    def apply_eq(self):
-        self._eq_job = None
-        if self.engine:
-            self.engine.send("af", eq_filter(self.s["eq_gains"], self.s["eq_enabled"], self.s["eq_bass"],
-                                             self.s["eq_treble"], self.s["eq_preamp"]))
+    def save_preset(self):
+        dlg = ctk.CTkInputDialog(text="Name for this sound preset:", title="Save preset",
+                                 fg_color=T["card"], button_fg_color=T["accent"],
+                                 button_hover_color=mix(T["accent"], T["fg"], .2), button_text_color=T["on_accent"],
+                                 entry_fg_color=T["card2"], entry_text_color=T["fg"], text_color=T["fg"])
+        name = (dlg.get_input() or "").strip()[:30]
+        if not name or name in EQ_PRESETS or name == "Custom":
+            if name:
+                self.toast("Pick a different name")
+            return
+        self.s["eq_custom"][name] = {"bands": list(self.s["eq_gains"]), "bass": self.s["eq_bass"],
+                                     "treble": self.s["eq_treble"]}
+        self.s["eq_preset"] = name
+        self._eq_sync_ui()
         self.save_settings()
+        self.toast(f"Saved preset “{name}”")
+
+    def delete_preset(self):
+        name = self.s.get("eq_preset")
+        if name in self.s["eq_custom"]:
+            del self.s["eq_custom"][name]
+            self.s["eq_preset"] = "Custom"
+            self._eq_sync_ui()
+            self.save_settings()
+            self.toast(f"Deleted preset “{name}”")
+
+    def apply_eq(self, save=True):
+        if self.engine:
+            self.engine.send("af", af_chain(self.s))
+        if save:
+            self.save_settings()
+
+    def _toggle_viz(self):
+        self.s["visualizer"] = bool(self.sw_viz.get())
+        self.apply_eq()
+        self._update_anim()
+
+    # ------------------------------------------------ visualizer animation
+    def _viz_visible(self):
+        if not self.s["visualizer"]:
+            return False
+        win_ok = self.root.state() not in ("withdrawn", "iconic")
+        return (win_ok and self.page in ("now", "eq")) or self.overlay is not None
+
+    def _update_anim(self):
+        vis = self._viz_visible() or self.demo_viz
+        if self.engine:
+            self.engine.viz = vis and not self.demo_viz
+        if vis and not self._anim_on:
+            self._anim_on = True
+            self._anim()
+
+    def _anim(self):
+        if not (self._viz_visible() or self.demo_viz):
+            self._anim_on = False
+            self.levels = [0.0] * 10
+            return
+        if self.demo_viz:
+            t = time.time()
+            self.target = [max(0, min(1, .55 + .35 * math.sin(t * 2.1 + i * .8) * math.cos(t * .7 + i * .3)
+                                      - i * .03)) for i in range(10)]
+        elif time.time() - self._last_viz > 0.6 or not self.playing:
+            self.target = [0.0] * 10
+        for i in range(10):
+            d = self.target[i] - self.levels[i]
+            self.levels[i] += d * (0.55 if d > 0 else 0.18)
+        try:
+            if self.page == "now" and self.root.state() == "normal":
+                self.np.set_levels(self.levels)
+            if self.page == "eq":
+                self.eqc.set_spectrum(self.levels)
+            if self.overlay:
+                self.overlay.set_levels(self.levels)
+        except tk.TclError:
+            pass
+        self.root.after(33, self._anim)
+
+    def _on_viz(self, db):
+        # dB -> 0..1 with a gentle tilt so highs (naturally quieter) still move
+        self.target = [max(0.0, min(1.0, (v + 62 + i * 2.2) / 52)) for i, v in enumerate(db)]
+        self._last_viz = time.time()
 
     # ------------------------------------------------ queue & playback
     def refresh_queue(self):
@@ -1712,30 +2670,64 @@ class App:
         elif self.page == "queue":
             self.refresh_queue()
 
+    def up_next(self, n=3):
+        out = []
+        for j in range(self.index + 1, min(len(self.queue), self.index + 1 + n)):
+            out.append((j, self.queue[j]))
+        return out
+
     def play_index(self, i):
         if not (0 <= i < len(self.queue)):
             return
         self.index = i
         t = self.queue[i]
         self._start_track(t["id"])
-        self.now_title.configure(text=short(t["title"], 38))
-        self.now_artist.configure(text=short(t.get("artist") or " ", 44))
-        self.root.title(f"{t['title']} · {APP}")
-        if self.tray:
-            try:
-                self.tray.title = short(f"{t['title']} – {t.get('artist', '')}", 120)
-            except Exception:
-                pass
         self.pos, self.dur = 0, 0
-        self.t_pos.configure(text="0:00")
-        self.t_dur.configure(text=t.get("dur") or "0:00")
         self.seek.set(0)
-        self._set_cover(self.cover, t.get("thumb"), 56)
+        self._refresh_now()
         if self.page == "queue":
             self.refresh_queue()
         if self.s["autoplay"] and len(self.queue) - i <= 2:
             self._fetch_radio()
         self._prefetch()
+
+    def _refresh_now(self):
+        t = self.current()
+        self.now_title.configure(text=short(t["title"], 34) if t else "Nothing playing")
+        self.now_artist.configure(text=short(t.get("artist") or " ", 44) if t else "Pick a song to start")
+        self.t_pos.configure(text="0:00" if t else "0:00")
+        self.t_dur.configure(text=(t.get("dur") or "0:00") if t else "0:00")
+        self.root.title(f"{t['title']} · {APP}" if t else APP)
+        if self.tray and t:
+            try:
+                self.tray.title = short(f"{t['title']} – {t.get('artist', '')}", 120)
+            except Exception:
+                pass
+        self._set_cover(self.cover, t.get("thumb") if t else None, 60)
+        if self.overlay:
+            self.overlay.refresh()
+        self._load_np_cover(t)
+
+    def _load_np_cover(self, t):
+        url = hires(t.get("thumb")) if t else None
+        self._np_cover = url
+        if not url:
+            self.np.set_cover(None)
+            return
+
+        def work():
+            r = requests.get(url, timeout=12)
+            r.raise_for_status()
+            im = Image.open(io.BytesIO(r.content)).convert("RGB")
+            w, h = im.size
+            s = min(w, h)
+            return im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2)).resize((512, 512), Image.LANCZOS)
+
+        def done(im):
+            if self._np_cover == url:
+                self.np.set_cover(im)
+
+        self.task(work, done, fail=lambda m: self.np.layout() if self._np_cover == url else None)
 
     def _start_track(self, vid):
         """Start playback: instant if the stream was prefetched, otherwise let mpv look it up."""
@@ -1754,7 +2746,7 @@ class App:
         hit = self.resolver.get(vid)
         if hit:
             load(hit)
-        elif self.resolver.busy(vid):  # lookup already running: use it, but don't wait forever
+        elif self.resolver.busy(vid):
             self.resolver.resolve(vid, lambda res: self.ui.put(("call", lambda: load(res))))
             self.root.after(5000, lambda: load(None))
         else:
@@ -1796,6 +2788,8 @@ class App:
             self._prefetch()
             if self.page == "queue":
                 self.refresh_queue()
+            if self.page == "now":
+                self.np.layout()
             if self.pending_next:
                 self.pending_next = False
                 if new:
@@ -1855,22 +2849,15 @@ class App:
         self.toast({"off": "Repeat off", "all": "Repeat queue", "one": "Repeat this song"}[self.s["repeat"]], 1500)
 
     def _sync_mode_buttons(self):
-        self.btn_shuffle.configure(image=self.icon("shuffle", ACCENT if self.s["shuffle"] else DIM, 18))
+        self.btn_shuffle.configure(image=self.icon("shuffle", T["accent"] if self.s["shuffle"] else T["dim"], 18))
         rep = self.s["repeat"]
         self.btn_repeat.configure(image=self.icon("repeat1" if rep == "one" else "repeat",
-                                                  ACCENT if rep != "off" else DIM, 18))
+                                                  T["accent"] if rep != "off" else T["dim"], 18))
 
     def _seek_changed(self, v):
         self.seek_hold = time.time() + 0.8
         self.t_pos.configure(text=fmt_time(v))
-        if self._seek_job:
-            self.root.after_cancel(self._seek_job)
-
-        def go():
-            self._seek_job = None
-            if self.dur:
-                self.engine.send("seek", float(v))
-        self._seek_job = self.root.after(220, go)
+        self.later("seek", 220, lambda: self.dur and self.engine.send("seek", float(v)))
 
     def _vol_changed(self, v):
         self.s["volume"] = int(v)
@@ -1881,18 +2868,27 @@ class App:
 
     def _vol_step(self, d):
         v = max(0, min(100, self.s["volume"] + d))
-        self.vol.set(v)
+        try:
+            self.vol.set(v)
+        except tk.TclError:
+            pass
         self._vol_changed(v)
+        if self.overlay:
+            self.toast(f"Volume {v}%", 900)
 
     def toggle_mute(self):
         self.muted = not self.muted
         self.engine.send("mute", self.muted)
-        self.btn_mute.configure(image=self.icon("mute" if self.muted else "volume", ACCENT if self.muted else DIM, 18))
+        self.btn_mute.configure(image=self.icon("mute" if self.muted else "volume",
+                                                T["accent"] if self.muted else T["dim"], 18))
 
     def _set_cover(self, label, url, size):
         label._want = url
-        ph = self._ph if size <= 64 else placeholder_cover(size * 2)
-        label.configure(image=ctk.CTkImage(ph, ph, size=(size, size)))
+        ph = placeholder_cover(size * 2)
+        try:
+            label.configure(image=ctk.CTkImage(ph, ph, size=(size, size)))
+        except tk.TclError:
+            return
         if not url:
             return
         key = (url, size)
@@ -1908,41 +2904,50 @@ class App:
             w, h = im.size
             s = min(w, h)
             im = im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
-            return rounded(im.resize((size * 2, size * 2), Image.LANCZOS), size // 5)
+            return rounded(im.resize((size * 2, size * 2), Image.LANCZOS), size // 4)
 
         def done(im):
-            if len(self._img_cache) > 60:
+            if len(self._img_cache) > 80:
                 self._img_cache.pop(next(iter(self._img_cache)))
             self._img_cache[key] = im
             if getattr(label, "_want", None) == url:
-                label.configure(image=ctk.CTkImage(im, im, size=(size, size)))
+                try:
+                    label.configure(image=ctk.CTkImage(im, im, size=(size, size)))
+                except tk.TclError:
+                    pass
 
         self.task(work, done, fail=lambda m: None)
 
-    # ------------------------------------------------ mini player / tray / window
-    def toggle_mini(self):
-        self.mini = not self.mini
-        if self.mini:
-            self._normal_geom = self.root.geometry()
-            self.sidebar.grid_remove()
-            self.main.grid_remove()
-            self.right.grid_remove()
-            self.player.grid_configure(row=0, rowspan=2)
-            self.player.grid_columnconfigure(2, weight=0, uniform="")
-            self.root.grid_rowconfigure(0, weight=0)
-            self.root.minsize(560, 92)
-            self.root.geometry("620x92")
-            self.root.attributes("-topmost", True)
+    # ------------------------------------------------ overlay / tray / window
+    def toggle_overlay(self):
+        if self.overlay:
+            self.overlay.destroy()
+            self.overlay = None
+            self.s["overlay_on"] = False
         else:
-            self.player.grid_configure(row=1, rowspan=1)
-            self.player.grid_columnconfigure(2, weight=3, uniform="p")
-            self.root.grid_rowconfigure(0, weight=1)
-            self.right.grid()
-            self.sidebar.grid()
-            self.main.grid()
-            self.root.attributes("-topmost", False)
-            self.root.minsize(820, 520)
-            self.root.geometry(getattr(self, "_normal_geom", "1080x680"))
+            try:
+                self.overlay = Overlay(self)
+                self.overlay.set_playing(self._play_icon == "pause")
+                self.overlay.set_progress(self.pos, self.dur)
+                self.s["overlay_on"] = True
+            except Exception:
+                log("overlay failed\n" + traceback.format_exc())
+                self.overlay = None
+        try:
+            self.btn_ov.configure(image=self.icon("overlay", T["accent"] if self.overlay else T["dim"], 18))
+        except tk.TclError:
+            pass
+        self.save_settings()
+        self._update_anim()
+
+    def set_overlay_alpha(self, a):
+        self.s["overlay_alpha"] = max(0.4, min(1.0, a))
+        if self.overlay:
+            try:
+                self.overlay.win.attributes("-alpha", self.s["overlay_alpha"])
+            except tk.TclError:
+                pass
+        self.save_settings()
 
     def _start_tray(self):
         try:
@@ -1953,13 +2958,15 @@ class App:
         post = self.ui.put
         menu = pystray.Menu(
             pystray.MenuItem("Show YTM Lite", lambda i, it: post(("show", None)), default=True),
+            pystray.MenuItem("Overlay", lambda i, it: post(("call", self.toggle_overlay))),
+            pystray.Menu.SEPARATOR,
             pystray.MenuItem("Play / Pause", lambda i, it: post(("call", self.toggle))),
             pystray.MenuItem("Next", lambda i, it: post(("call", self.next))),
             pystray.MenuItem("Previous", lambda i, it: post(("call", self.prev))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda i, it: post(("call", self.quit))))
         try:
-            self.tray = pystray.Icon("ytmlite", app_icon(64), APP, menu)
+            self.tray = pystray.Icon("ytmlite", app_icon(64, T["accent"], T["accent2"]), APP, menu)
             threading.Thread(target=self.tray.run, daemon=True).start()
         except Exception:
             log("tray failed\n" + traceback.format_exc())
@@ -1970,9 +2977,9 @@ class App:
         self.root.state("normal")
         self.root.lift()
         self.root.attributes("-topmost", True)
-        if not self.mini:
-            self.root.after(150, lambda: self.root.attributes("-topmost", False))
+        self.root.after(150, lambda: self.root.attributes("-topmost", False))
         self.root.focus_force()
+        self._update_anim()
 
     def on_close(self):
         if self.tray and self.s["close_to_tray"]:
@@ -1982,16 +2989,17 @@ class App:
                 self.s["tray_notified"] = True
                 self.save_settings()
                 try:
-                    self.tray.notify("Still playing here. Click the icon to open it, right-click to quit.", APP)
+                    self.tray.notify("Still playing here. Click the icon to open it, right-click to quit. "
+                                     "Ctrl+Shift+O shows the overlay.", APP)
                 except Exception:
                     pass
         else:
             self.quit()
 
     def quit(self):
-        if self.mini:
-            self.toggle_mini()
         self.save_settings(True)
+        if self.overlay:
+            self.overlay.destroy()
         try:
             self.engine.send("quit")
             self.engine.join(timeout=3)
@@ -2006,19 +3014,22 @@ class App:
 
     # ------------------------------------------------ events from worker threads
     def _pump(self):
+        viz = None
         try:
-            for _ in range(200):
+            for _ in range(300):
                 kind, data = self.ui.get_nowait()
-                if kind == "status":
+                if kind == "viz":
+                    viz = data
+                elif kind == "status":
                     self._status(data)
                 elif kind == "call":
                     data()
                 elif kind == "ended" and data == "failed-direct":
-                    if 0 <= self.index < len(self.queue):  # prefetched link went stale: normal lookup
-                        vid = self.queue[self.index]["id"]
-                        log(f"prefetched stream failed for {vid}, falling back")
-                        self.resolver.drop(vid)
-                        self.engine.send("load", f"https://music.youtube.com/watch?v={vid}", None, False)
+                    t = self.current()
+                    if t:
+                        log(f"prefetched stream failed for {t['id']}, falling back")
+                        self.resolver.drop(t["id"])
+                        self.engine.send("load", f"https://music.youtube.com/watch?v={t['id']}", None, False)
                 elif kind == "ended":
                     if data == "failed":
                         self.toast("Couldn't play that one, skipping")
@@ -2034,8 +3045,10 @@ class App:
             pass
         except Exception:
             log("UI error\n" + traceback.format_exc())
+        if viz:
+            self._on_viz(viz)
         try:
-            self.root.after(100, self._pump)
+            self.root.after(40, self._pump)
         except tk.TclError:
             pass
 
@@ -2050,22 +3063,25 @@ class App:
             if self.dur:
                 self.seek.set(min(self.pos, self.dur))
             self.t_pos.configure(text=fmt_time(self.pos))
-        playing = not (s["paused"] or s["idle"])
-        want = "pause" if playing or s["loading"] else "play"
-        if self._play_icon != want:
-            self._play_icon = want
-            self.btn_play.configure(image=self.play_imgs[(want, self._play_hot)])
-
-    def _play_hover(self, hot):
-        self._play_hot = hot
-        self.btn_play.configure(image=self.play_imgs[(self._play_icon, hot)])
+        self.playing = not (s["paused"] or s["idle"])
+        self._set_play_icon("pause" if self.playing or s["loading"] else "play")
+        if self.overlay:
+            self.overlay.set_progress(self.pos, self.dur)
 
 
 # ---------------------------------------------------------------- startup helpers
 DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_preset": "Flat", "saved": [],
-            "eq_bass": 0.0, "eq_treble": 0.0, "eq_preamp": 0.0,
+            "eq_bass": 0.0, "eq_treble": 0.0, "eq_preamp": 0.0, "eq_width": 1.0, "eq_leveler": False,
+            "eq_crossfeed": False, "eq_custom": {}, "theme": "Neon", "visualizer": True,
+            "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "search",
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
+
+
+def apply_theme_globals(name):
+    T.clear()
+    T.update(THEMES.get(name, THEMES["Neon"]))
+    ctk.set_appearance_mode("light" if T.get("light") else "dark")
 
 
 def load_settings():
@@ -2080,15 +3096,20 @@ def load_settings():
         assert len(s["eq_gains"]) == 10
     except Exception:
         s["eq_gains"] = [0.0] * 10
-    for key, lo, hi in (("eq_bass", 0, 15), ("eq_treble", -12, 12), ("eq_preamp", -12, 12)):
+    for key, lo, hi, dflt in (("eq_bass", 0, 15, 0.0), ("eq_treble", -12, 12, 0.0), ("eq_preamp", -12, 12, 0.0),
+                              ("eq_width", 0, 2.5, 1.0), ("overlay_alpha", 0.4, 1.0, 0.94)):
         try:
-            s[key] = max(lo, min(hi, float(s.get(key) or 0)))
+            s[key] = max(lo, min(hi, float(s.get(key, dflt))))
         except (TypeError, ValueError):
-            s[key] = 0.0
+            s[key] = dflt
+    if not isinstance(s.get("eq_custom"), dict):
+        s["eq_custom"] = {}
     s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
     if s.get("repeat") not in ("off", "all", "one"):
         s["repeat"] = "off"
-    if s.get("eq_preset") not in list(EQ_PRESETS) + ["Custom"]:
+    if s.get("theme") not in THEMES:
+        s["theme"] = "Neon"
+    if s.get("eq_preset") not in list(EQ_PRESETS) + list(s["eq_custom"]) + ["Custom"]:
         s["eq_preset"] = "Custom"
     try:
         s["volume"] = max(0, min(100, int(s.get("volume", 70))))
@@ -2097,9 +3118,38 @@ def load_settings():
     return s
 
 
+def start_hotkeys(post, app):
+    """System-wide hotkeys on Windows (work while gaming / in other apps)."""
+    if not IS_WIN:
+        return
+
+    def run():
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            user32 = ctypes.windll.user32
+            CTRL, SHIFT, NOREP = 0x2, 0x4, 0x4000
+            keys = {1: (CTRL | SHIFT | NOREP, 0x4F, app.toggle_overlay),  # Ctrl+Shift+O
+                    2: (CTRL | SHIFT | NOREP, 0x20, app.toggle),          # Ctrl+Shift+Space
+                    3: (CTRL | SHIFT | NOREP, 0x27, app.next),            # Ctrl+Shift+Right
+                    4: (CTRL | SHIFT | NOREP, 0x25, app.prev),            # Ctrl+Shift+Left
+                    5: (NOREP, 0xB3, app.toggle),                         # media Play/Pause
+                    6: (NOREP, 0xB0, app.next),                           # media Next
+                    7: (NOREP, 0xB1, app.prev)}                           # media Previous
+            for hid, (mod, vk, _) in keys.items():
+                if not user32.RegisterHotKey(None, hid, mod, vk):
+                    log(f"hotkey {hid} is taken by another app")
+            msg = wt.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x0312 and msg.wParam in keys:
+                    post(("call", keys[msg.wParam][2]))
+        except Exception:
+            log("hotkeys failed\n" + traceback.format_exc())
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def single_instance():
-    """Returns a listening socket; None if another copy is running (it's asked to show itself);
-    'unknown' if the port is taken by something else (then we just start)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if IS_WIN and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -2145,14 +3195,14 @@ def update_bundled_ytdlp():
     threading.Thread(target=run, daemon=True).start()
 
 
-def make_root():
+def make_root(theme):
     if IS_WIN:
         try:
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ytmlite.player")
         except Exception:
             pass
-    ctk.set_appearance_mode("dark")
+    apply_theme_globals(theme)
     root = ctk.CTk()
     root.report_callback_exception = lambda *exc: log("UI error:\n" + "".join(traceback.format_exception(*exc)))
     return root
@@ -2166,70 +3216,76 @@ def selftest():
     try:
         mpv = MPV()
         log(f"mpv IPC: OK, {mpv.get('mpv-version')}")
-        bands, bass, treble = EQ_PRESETS["Bass Boost+"]
-        f = eq_filter(bands, True, bass, treble, 3)
-        mpv.request("set_property", "af", f)
-        got = mpv.get("af")
-        log(f"equalizer set via IPC: {'OK' if got else 'FAIL'}")
-        # direct (prefetched) loading path: per-file options must be accepted and playback must start
+        cfg = dict(DEFAULTS, eq_enabled=True, eq_gains=list(EQ_PRESETS["Bass Boost+"][0]), eq_bass=8,
+                   eq_treble=1, eq_preamp=3, eq_width=1.6, eq_leveler=True, eq_crossfeed=True)
+        chain = af_chain(cfg)
+        mpv.request("set_property", "ao", "null")
+        mpv.request("set_property", "af", chain)
+        log(f"full sound chain set via IPC: {mpv.last_error}")
+        ok = ok and mpv.last_error == "success"
         ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-        mpv.request("set_property", "ao", "null")  # CI machines have no sound card
-        mpv.request("loadfile", "av://lavfi:sine=frequency=440:duration=5", "replace", -1,
+        mpv.request("loadfile", "av://lavfi:sine=frequency=1000:duration=6", "replace", -1,
                     f"ytdl=no,user-agent=%{len(ua)}%{ua}")
         accepted = mpv.last_error == "success"
-        started = False
-        for _ in range(30):
+        if not accepted:  # old mpv (< 0.38) has no index argument; still check the visualizer
+            mpv.request("loadfile", "av://lavfi:sine=frequency=1000:duration=6", "replace")
+        started, lv = False, None
+        for _ in range(40):
             time.sleep(0.1)
             if not mpv.get("idle-active") and mpv.get("time-pos") is not None:
                 started = True
+            lv = parse_viz(mpv.get("af-metadata/viz"))
+            if started and lv:
                 break
         log(f"direct load with options: accepted={accepted} started={started}")
-        ok = ok and accepted and started
+        log(f"spectrum visualizer: {'OK' if lv else 'FAIL'} levels={[round(x) for x in lv] if lv else None}")
+        ok = ok and accepted and started and bool(lv) and max(range(10), key=lambda i: lv[i]) == 5
+        log(f"filter chain after playback: {'OK' if mpv.get('af') else 'FAIL (disabled by mpv)'}")
         mpv.request("stop")
-        ok = ok and bool(got)
-        # render a test tone through the full filter chain to prove ffmpeg accepts every filter
         r = subprocess.run([find_exe("mpv"), "--no-config", "--ao=null", "--no-video", "--msg-level=all=warn",
-                            f"--af={f}", "av://lavfi:sine=frequency=60:duration=1"],
+                            f"--af={chain}", "av://lavfi:sine=frequency=60:duration=1"],
                            capture_output=True, text=True, timeout=60,
                            creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
-        bad = r.returncode != 0 or "rror" in (r.stdout + r.stderr) or "Disabling filter" in (r.stdout + r.stderr)
-        log(f"equalizer render: {'FAIL' if bad else 'OK'} rc={r.returncode} {(r.stdout + r.stderr).strip()[:400]}")
+        out = (r.stdout + r.stderr)
+        bad = r.returncode != 0 or "rror" in out or "Disabling filter" in out
+        log(f"sound chain render: {'FAIL' if bad else 'OK'} rc={r.returncode} {out.strip()[:400]}")
         ok = ok and not bad
     except Exception:
         ok = False
-        log("mpv IPC: FAIL\n" + traceback.format_exc())
+        log("mpv: FAIL\n" + traceback.format_exc())
     try:
         res = [x for x in (item_from_search(r, "community_playlists")
                            for r in YTMusic().search("lofi beats", filter="community_playlists", limit=5)) if x]
-        log(f"playlist search: OK, {len(res)} results, first={res[0] if res else None}")
+        log(f"playlist search: OK, {len(res)} results")
     except Exception:
         log("playlist search: FAIL\n" + traceback.format_exc())
     if mpv:
         mpv.quit()
-    for link in ("https://music.youtube.com/watch?v=abc123&list=RDAMVMabc123", "https://youtu.be/xyz",
-                 "https://music.youtube.com/playlist?list=PL123", "https://music.youtube.com/browse/MPREb_1"):
-        log(f"parse_link {link} -> {parse_link(link)}")
     log(f"selftest: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
 
 def screenshot_tour(outdir):
-    """Drives the real UI and saves screenshots so the build can be checked visually."""
+    """Drives the real UI and saves screenshots so the build can be checked visually.
+    (GitHub's machines can't play YouTube, so the visualizer is fed demo levels here.)"""
     from PIL import ImageGrab
     os.makedirs(outdir, exist_ok=True)
-    root = make_root()
     s = load_settings()
-    s["geometry"] = "1080x680+10+10"
+    s["geometry"] = "1180x740+8+8"
+    s["theme"] = "Neon"
+    root = make_root(s["theme"])
     app = App(root, s)
+    app.demo_viz = True
     n = [0]
 
-    def shot(name):
+    def shot(name, win=None):
         root.update_idletasks()
         root.update()
-        x, y = root.winfo_rootx(), root.winfo_rooty()
-        w, h = root.winfo_width(), root.winfo_height()
+        w = win or root
+        x, y = w.winfo_rootx(), w.winfo_rooty()
+        ww, hh = w.winfo_width(), w.winfo_height()
         n[0] += 1
-        ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True).save(
+        ImageGrab.grab(bbox=(x, y, x + ww, y + hh), all_screens=True).save(
             os.path.join(outdir, f"{n[0]:02d}-{name}.png"))
         log(f"screenshot {name}")
 
@@ -2239,28 +3295,50 @@ def screenshot_tour(outdir):
             app.save_item(items[0])
             app.open_collection(items[0])
 
+    def fake_playing():
+        if app.coll and app.coll["tracks"]:
+            app.queue = [dict(t) for t in app.coll["tracks"]]
+            app.index = 0
+            app._refresh_now()
+            app.playing = True
+            app._set_play_icon("pause")
+
+    def ov_shot(name):
+        if app.overlay:
+            shot(name, app.overlay.win)
+
     steps = [
-        (1500, lambda: shot("start")),
-        (100, lambda: (app.search_entry.insert(0, "daft punk"), app.do_search())),
-        (6000, lambda: shot("search-songs")),
+        (1500, lambda: shot("now-empty")),
+        (100, lambda: (app.show("search"), app.search_entry.insert(0, "daft punk"), app.do_search())),
+        (6000, lambda: shot("search")),
         (100, lambda: (app.search_kind.set("Playlists"), app.do_search())),
-        (6000, lambda: shot("search-playlists")),
-        (100, first_playlist),
+        (6000, first_playlist),
         (7000, lambda: shot("playlist")),
-        (100, lambda: app.play_collection(0)),
-        (4000, lambda: shot("playing")),
-        (100, lambda: app.show("library")),
-        (1500, lambda: shot("library")),
+        (100, fake_playing),
+        (100, lambda: app._update_anim()),
+        (100, lambda: app.show("now")),
+        (5000, lambda: shot("now-playing")),
         (100, lambda: (app.show("eq"), app.apply_preset("Bass Boost+"))),
-        (1500, lambda: shot("equalizer")),
-        (100, lambda: app.show("account")),
-        (1000, lambda: shot("account")),
-        (100, lambda: app.show("queue")),
-        (1500, lambda: shot("queue")),
-        (100, app.toggle_mini),
-        (1500, lambda: shot("mini")),
-        (100, app.toggle_mini),
-        (100, lambda: app.apply_preset("Flat")),
+        (2000, lambda: shot("equalizer")),
+        (100, lambda: app.show("settings")),
+        (1500, lambda: shot("settings")),
+        (100, app.toggle_overlay),
+        (2500, lambda: ov_shot("overlay")),
+        (100, lambda: app.apply_theme("Synthwave")),
+        (100, lambda: app.show("now")),
+        (4000, lambda: shot("theme-synthwave")),
+        (100, lambda: ov_shot("overlay-synthwave")),
+        (100, lambda: app.apply_theme("Frost")),
+        (100, lambda: app.show("eq")),
+        (2500, lambda: shot("theme-frost")),
+        (100, lambda: app.apply_theme("Matrix")),
+        (100, lambda: app.show("search")),
+        (2000, lambda: shot("theme-matrix")),
+        (100, lambda: app.apply_theme("Aurora")),
+        (100, lambda: app.show("library")),
+        (2000, lambda: shot("theme-aurora")),
+        (100, lambda: (app.apply_preset("Flat"), app.apply_theme("Neon"))),
+        (100, app.toggle_overlay),
         (500, app.quit),
     ]
 
@@ -2299,8 +3377,9 @@ def main():
         return
     try:
         update_bundled_ytdlp()
-        root = make_root()
-        app = App(root, load_settings())
+        settings = load_settings()
+        root = make_root(settings["theme"])
+        app = App(root, settings)
         if hasattr(lock, "accept"):
             listen_for_show(lock, app)
         log("window open")
