@@ -552,6 +552,9 @@ class MPV:
         ytdlp = find_exe("yt-dlp")
         if ytdlp:
             base.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp}")
+        ck = cookie_file()
+        if ck:
+            base.append(f"--ytdl-raw-options=cookies={ck}")
         self._buf = b""
         self._rid = 0
         self.last_error = None
@@ -737,6 +740,66 @@ class Engine(threading.Thread):
             self.mpv.quit()
 
 
+def cookie_file():
+    """When signed in, turn the saved YouTube Music cookies into a cookies.txt for yt-dlp: signed-in lookups
+    get past YouTube's "confirm you're not a bot" check that blocks many VPNs / shared networks."""
+    if not os.path.exists(AUTH_FILE):
+        return None
+    out = os.path.join(DATA_DIR, "yt-cookies.txt")
+    try:
+        if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(AUTH_FILE):
+            return out
+        with open(AUTH_FILE, encoding="utf-8") as f:
+            hdr = {k.lower(): v for k, v in json.load(f).items()}
+        raw = hdr.get("cookie") or ""
+        if not raw:
+            return None
+        exp = int(time.time()) + 365 * 86400
+        rows = ["# Netscape HTTP Cookie File"]
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            name, val = part.strip().split("=", 1)
+            rows.append("\t".join([".youtube.com", "TRUE", "/", "TRUE", str(exp), name, val]))
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("\n".join(rows) + "\n")
+        return out
+    except Exception:
+        log("cookie file failed\n" + traceback.format_exc())
+        return None
+
+
+def mpv_log_tail(n=4000):
+    try:
+        with open(MPV_LOG_FILE, encoding="utf-8", errors="replace") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - n))
+            # only the lookup / error lines: normal network chatter must not look like a failure reason
+            return "\n".join(x for x in f.read().splitlines() if "ytdl_hook" in x or "rror" in x)
+    except Exception:
+        return ""
+
+
+def explain_play_error(err):
+    """yt-dlp / mpv error text -> a plain sentence (or None if we don't recognise it)."""
+    e = (err or "").lower()
+    if "not a bot" in e or "confirm you" in e or "sign in to confirm" in e:
+        return ("YouTube wants to confirm you're not a bot (common on VPNs and shared networks). "
+                "Turn off any VPN/proxy, or connect your account in Settings.")
+    if "not available in your country" in e or "blocked it in your country" in e:
+        return "This song isn't available in your country."
+    if "private video" in e or "video unavailable" in e or "removed" in e:
+        return "This song is unavailable on YouTube."
+    if "age" in e and ("confirm your age" in e or "age-restricted" in e):
+        return "This song is age-restricted: connect your account in Settings to play it."
+    if any(x in e for x in ("getaddrinfo", "name resolution", "timed out", "connection", "network is unreachable",
+                            "ssl", "certificate")):
+        return "Can't reach YouTube: check your internet connection, firewall or antivirus."
+    if "403" in e:
+        return "YouTube refused the stream (403). Try again in a moment; if it keeps happening, turn off any VPN."
+    return None
+
+
 class _QuietLog:
     def debug(self, msg):
         pass
@@ -763,6 +826,7 @@ class Resolver:
         self.lib = True
         self.lib_fails = 0
         self.hover_pending = 0
+        self.errors = {}
         for _ in range(3):
             threading.Thread(target=self._worker, daemon=True).start()
 
@@ -805,6 +869,7 @@ class Resolver:
 
     def _worker(self):
         ydl = None
+        ydl_cookies = None
         while True:
             prio, _, vid = self.q.get()
             with self.lock:
@@ -817,18 +882,23 @@ class Resolver:
             res, how = None, ""
             if self.lib:
                 try:
-                    if ydl is None:
+                    ck = cookie_file()
+                    if ydl is None or ck != ydl_cookies:
                         import yt_dlp
-                        ydl = yt_dlp.YoutubeDL({
+                        opts = {
                             "quiet": True, "no_warnings": True, "noprogress": True, "logger": _QuietLog(),
                             "format": "bestaudio/best", "noplaylist": True, "skip_download": True,
                             "socket_timeout": 12, "cachedir": os.path.join(DATA_DIR, "ytdlp-cache"),
-                            "extractor_args": {"youtube": {"skip": ["hls", "dash", "translated_subs"]}}})
+                            "extractor_args": {"youtube": {"skip": ["hls", "dash", "translated_subs"]}}}
+                        if ck:
+                            opts["cookiefile"] = ck
+                        ydl, ydl_cookies = yt_dlp.YoutubeDL(opts), ck
                     d = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
                     res, how = self._pack(d), "lib"
                     self.lib_fails = 0
                 except Exception as e:
-                    log(f"resolve {vid} (built-in) failed: {str(e)[-200:]}")
+                    self.errors[vid] = str(e)
+                    log(f"resolve {vid} (built-in) failed: {str(e)[-300:]}")
             if not res and self.exe:
                 res, how = self._run_exe(vid), "exe"
                 if res and self.lib:
@@ -838,6 +908,7 @@ class Resolver:
                         self.lib = False
                         log("built-in yt-dlp looks outdated, using yt-dlp.exe from now on")
             if res:
+                self.errors.pop(vid, None)
                 log(f"resolved {vid} in {time.time() - t0:.1f}s ({how}, p{prio})")
             with self.lock:
                 self.running.discard(vid)
@@ -866,15 +937,19 @@ class Resolver:
 
     def _run_exe(self, vid):
         try:
+            ck = cookie_file()
             r = subprocess.run([self.exe, "-J", "--no-playlist", "--no-warnings", "-f", "bestaudio/best",
-                                "--extractor-args", "youtube:skip=hls,dash,translated_subs",
-                                "--", f"https://music.youtube.com/watch?v={vid}"],
+                                "--extractor-args", "youtube:skip=hls,dash,translated_subs"]
+                               + (["--cookies", ck] if ck else [])
+                               + ["--", f"https://music.youtube.com/watch?v={vid}"],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
                                creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
             if r.returncode == 0:
                 return self._pack(json.loads(r.stdout))
+            self.errors[vid] = r.stderr.strip()[-600:]
             log(f"resolve {vid} failed: {r.stderr.strip()[-300:]}")
         except Exception as e:
+            self.errors[vid] = repr(e)
             log(f"resolve {vid} error: {e!r}")
         return None
 
@@ -5094,6 +5169,9 @@ class App:
             if res:
                 self.engine.send("load", res[0], res[1], True)
             else:
+                why = explain_play_error(self.resolver.errors.get(vid))
+                if why:
+                    self.toast(why, 7000)
                 self.engine.send("load", watch, None, False)
 
         hit = self.resolver.get(vid)
@@ -5515,7 +5593,17 @@ class App:
                         self.engine.send("load", f"https://music.youtube.com/watch?v={t['id']}", None, False)
                 elif kind == "ended":
                     if data == "failed":
-                        self.toast("Couldn't play that one, skipping")
+                        t = self.current()
+                        why = explain_play_error(self.resolver.errors.get(t["id"]) if t else None) or \
+                            explain_play_error(mpv_log_tail())
+                        self._fails = getattr(self, "_fails", 0) + 1
+                        log(f"playback failed ({self._fails} in a row): {why or 'unknown'}")
+                        if self._fails >= 3:
+                            self._fails = 0
+                            self.toast("Playback keeps failing. " + (why or "Details are in ytm_lite.log and "
+                                       "mpv.log in the data folder (Settings → App)."), 12000)
+                            continue
+                        self.toast((why + "  Skipping…") if why else "Couldn't play that one, skipping", 6000)
                     self.next(auto=True)
                 elif kind == "show":
                     self.show_window()
@@ -5537,6 +5625,8 @@ class App:
 
     def _status(self, s):
         self.pos = s["pos"] or 0
+        if s["pos"] is not None and not s["idle"]:
+            self._fails = 0
         if s["pos"] is not None and time.time() > self.seek_hold:
             self._pos_at = (self.pos, time.time())
         self._clock_runs = s["pos"] is not None and not (s["paused"] or s["idle"] or s.get("buffering"))
