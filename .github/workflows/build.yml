@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build YTM Lite.exe (+ mpv, yt-dlp)
+      - name: Build YTM Lite.exe (one file, mpv + yt-dlp inside)
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $exe = "dist\YTM Lite\YTM Lite.exe"
+          $exe = "dist\YTM Lite.exe"
           $log = "$env:APPDATA\YTM Lite\ytm_lite.log"
           $p = Start-Process $exe -ArgumentList "--selftest" -PassThru -Wait
           Write-Host "---- self-test log ----"; Get-Content $log -ErrorAction SilentlyContinue
@@ -38,7 +38,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $exe = "dist\YTM Lite\YTM Lite.exe"
+          $exe = "dist\YTM Lite.exe"
           Start-Process $exe -ArgumentList "--screenshots", "$PWD\screens" -Wait
           Write-Host "---- tour log ----"; Get-Content "$env:APPDATA\YTM Lite\ytm_lite.log" -ErrorAction SilentlyContinue
           Get-ChildItem screens
@@ -56,17 +56,11 @@ jobs:
             commit -q -m "UI screenshots for ${GITHUB_SHA::7}"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" screenshots
 
-      - name: Re-zip without logs
-        shell: pwsh
-        run: |
-          Remove-Item YTM-Lite-Windows.zip
-          Compress-Archive -Path "dist\YTM Lite" -DestinationPath YTM-Lite-Windows.zip
-
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: YTM-Lite-Windows
-          path: YTM-Lite-Windows.zip
+          name: YTM-Lite
+          path: dist/YTM Lite.exe
 
       - name: Publish "latest" release
         shell: bash
@@ -74,7 +68,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest YTM-Lite-Windows.zip \
+          cp "dist/YTM Lite.exe" YTM-Lite.exe
+          gh release create latest YTM-Lite.exe \
             --title "YTM Lite (latest build)" \
-            --notes "Download **YTM-Lite-Windows.zip**, unzip it anywhere, and run **YTM Lite.exe**. Nothing else to install. Built from ${GITHUB_SHA::7}." \
+            --notes "Download **YTM-Lite.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Built from ${GITHUB_SHA::7}." \
             --target "$GITHUB_SHA"

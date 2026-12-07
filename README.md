@@ -12,7 +12,7 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 ## Download (Windows)
 
-Go to the **[latest release](../../releases/tag/latest)**, download **YTM-Lite-Windows.zip**, unzip it and run **YTM Lite.exe**.
+Go to the **[latest release](../../releases/tag/latest)**, download **YTM-Lite.exe** and run it. It's a single file: mpv and yt-dlp are packed inside and unpacked once to `%LOCALAPPDATA%\YTM Lite\bin` on first start.
 Nothing else needs installing. If Windows says "Windows protected your PC", click **More info → Run anyway**. This happens because the app isn't code-signed.
 
 ## Features
@@ -46,10 +46,10 @@ Nothing else needs installing. If Windows says "Windows protected your PC", clic
 ## How the exe is built
 
 Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It:
-1. builds the exe with PyInstaller,
-2. adds `mpv.exe` and `yt-dlp.exe`,
+1. downloads `mpv.exe` and `yt-dlp.exe` and packs them into a single `YTM Lite.exe` with PyInstaller,
+2. (on first start the exe unpacks them once to `%LOCALAPPDATA%\YTM Lite\bin`),
 3. runs a self-test and a screenshot tour of the real UI (the screenshots go to the `screenshots` branch),
-4. publishes the zip as the `latest` release.
+4. publishes `YTM-Lite.exe` as the `latest` release.
 
 You can also build it yourself on Windows: install Python, then double-click `build_windows.bat`.
 

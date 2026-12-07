@@ -120,6 +120,8 @@ DATA_DIR = _data_dir()
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 AUTH_FILE = os.path.join(DATA_DIR, "browser.json")
 LOG_FILE = os.path.join(DATA_DIR, "ytm_lite.log")
+# the single-file exe carries mpv + yt-dlp inside and unpacks them here once
+TOOLS_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or DATA_DIR, APP, "bin") if IS_WIN else os.path.join(DATA_DIR, "bin")
 MPV_LOG_FILE = os.path.join(DATA_DIR, "mpv.log")
 
 
@@ -147,7 +149,7 @@ def short(text, n):
 
 def find_exe(name):
     exe = name + (".exe" if IS_WIN else "")
-    for c in (os.path.join(HERE, exe), os.path.join(HERE, name, exe), shutil.which(name),
+    for c in (os.path.join(HERE, exe), os.path.join(TOOLS_DIR, exe), os.path.join(HERE, name, exe), shutil.which(name),
               os.path.join(os.path.dirname(sys.executable), "Scripts", exe),
               os.path.join(os.path.dirname(sys.executable), exe)):
         if c and os.path.isfile(c):
@@ -3180,9 +3182,50 @@ def listen_for_show(sock, app):
     threading.Thread(target=run, daemon=True).start()
 
 
+def unpack_tools():
+    """Single-file build: copy the bundled mpv.exe / yt-dlp.exe out of the exe (only when they changed)."""
+    src = os.path.join(getattr(sys, "_MEIPASS", ""), "tools.zip")
+    if not (FROZEN and os.path.isfile(src)):
+        return
+    import zipfile
+    try:
+        with zipfile.ZipFile(src) as z:
+            stamp = z.read("stamp.txt").decode()
+            stamp_file = os.path.join(TOOLS_DIR, "stamp.txt")
+            try:
+                with open(stamp_file, encoding="utf-8") as f:
+                    have = f.read()
+            except OSError:
+                have = ""
+            names = [n for n in z.namelist() if n != "stamp.txt"]
+            if have == stamp and all(os.path.isfile(os.path.join(TOOLS_DIR, n)) for n in names):
+                return
+            log(f"unpacking tools to {TOOLS_DIR}")
+            os.makedirs(TOOLS_DIR, exist_ok=True)
+            if IS_WIN:  # an old mpv may still be closing
+                subprocess.run(["taskkill", "/f", "/im", "mpv.exe"], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            for n in names:
+                tmp = os.path.join(TOOLS_DIR, n + ".new")
+                with z.open(n) as fi, open(tmp, "wb") as fo:
+                    shutil.copyfileobj(fi, fo, 1 << 20)
+                for _ in range(20):
+                    try:
+                        os.replace(tmp, os.path.join(TOOLS_DIR, n))
+                        break
+                    except OSError:
+                        time.sleep(0.25)
+            with open(stamp_file, "w", encoding="utf-8") as f:
+                f.write(stamp)
+    except Exception:
+        log("unpacking tools failed\n" + traceback.format_exc())
+
+
 def update_bundled_ytdlp():
-    exe = os.path.join(HERE, "yt-dlp.exe")
-    if not (FROZEN and os.path.isfile(exe)):
+    exe = find_exe("yt-dlp")
+    if exe and os.path.dirname(exe) not in (HERE, TOOLS_DIR):
+        return
+    if not (FROZEN and exe and os.path.isfile(exe)):
         return
 
     def run():
@@ -3368,14 +3411,17 @@ def main():
         pass
     log(f"{APP} starting. python={sys.version.split()[0]} frozen={FROZEN} dir={HERE} data={DATA_DIR}")
     if "--selftest" in sys.argv:
+        unpack_tools()
         sys.exit(selftest())
     if "--screenshots" in sys.argv:
+        unpack_tools()
         sys.exit(screenshot_tour(sys.argv[sys.argv.index("--screenshots") + 1]))
     lock = single_instance()
     if lock is None:
         log("already running; asked the other window to show itself")
         return
     try:
+        unpack_tools()
         update_bundled_ytdlp()
         settings = load_settings()
         root = make_root(settings["theme"])

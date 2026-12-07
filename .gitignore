@@ -4,3 +4,5 @@ build/
 dist/
 *.spec
 YTM-Lite-Windows.zip
+.tools/
+.pack/

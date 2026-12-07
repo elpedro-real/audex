@@ -1,7 +1,5 @@
 # Builds a ready-to-use "YTM Lite" folder (and zip) containing:
-#   YTM Lite.exe   - the app
-#   mpv.exe        - audio engine
-#   yt-dlp.exe     - stream resolver
+#   YTM Lite.exe   - one file: the app with mpv (audio engine) and yt-dlp (stream resolver) packed inside
 # Run via build_windows.bat (double-click). Needs Python only for the build itself.
 # GitHub Actions runs it with -CI (no desktop shortcut).
 param([switch]$CI)
@@ -37,25 +35,16 @@ $vpy = ".\.build-venv\Scripts\python.exe"
 & $vpy -m pip install --quiet --upgrade pyinstaller py7zr -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
-# --- 3. Build the exe ---------------------------------------------------------
-Step "Building YTM Lite.exe"
-# --onedir starts faster and uses less RAM than --onefile (no unpacking on every launch)
-& $vpy -m PyInstaller ytm_lite.py `
-    --name "YTM Lite" --onedir --windowed --noconfirm --clean `
-    --icon icon.ico `
-    --collect-data ytmusicapi --collect-data customtkinter `
-    --hidden-import pystray._win32 --hidden-import PIL.ImageGrab `
-    --exclude-module numpy --exclude-module pandas --exclude-module matplotlib `
-    --exclude-module unittest --exclude-module pydoc
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
-$out = Join-Path $PSScriptRoot "dist\YTM Lite"
+$tools = Join-Path $PSScriptRoot ".tools"
+if (Test-Path $tools) { Remove-Item $tools -Recurse -Force }
+New-Item -ItemType Directory $tools -Force | Out-Null
 
-# --- 4. yt-dlp.exe ------------------------------------------------------------
+# --- 3. yt-dlp.exe ------------------------------------------------------------
 Step "Downloading yt-dlp.exe"
 Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
-    -OutFile (Join-Path $out "yt-dlp.exe") -UseBasicParsing
+    -OutFile (Join-Path $tools "yt-dlp.exe") -UseBasicParsing
 
-# --- 5. mpv.exe ---------------------------------------------------------------
+# --- 4. mpv.exe ---------------------------------------------------------------
 Step "Downloading mpv"
 $headers = @{ "User-Agent" = "ytm-lite-build" }
 if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }  # avoids API rate limits in CI
@@ -94,26 +83,38 @@ if (-not $ok) {
 if (-not $ok) { throw "Could not extract mpv. Install 7-Zip (https://7-zip.org) and run this again." }
 $mpv = Get-ChildItem $tmp -Recurse -Filter "mpv.exe" | Select-Object -First 1
 if (-not $mpv) { throw "mpv.exe not found in archive" }
-Copy-Item $mpv.FullName $out -Force
+Copy-Item $mpv.FullName $tools -Force
 Remove-Item $tmp -Recurse -Force
 Remove-Item $archive -Force
 
-# --- 6. Zip + shortcut --------------------------------------------------------
-Step "Packaging"
-$zip = Join-Path $PSScriptRoot "YTM-Lite-Windows.zip"
-if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path $out -DestinationPath $zip
+# --- 5. Build the single exe ---------------------------------------------------
+Step "Packing mpv + yt-dlp into the exe"
+New-Item -ItemType Directory ".pack" -Force | Out-Null
+$toolsZip = Join-Path $PSScriptRoot ".pack\tools.zip"
+& $vpy pack_tools.py $tools $toolsZip
+if ($LASTEXITCODE -ne 0) { throw "packing tools failed" }
 
+Step "Building YTM Lite.exe (one file)"
+& $vpy -m PyInstaller ytm_lite.py `
+    --name "YTM Lite" --onefile --windowed --noconfirm --clean `
+    --icon icon.ico `
+    --add-data "$toolsZip;." `
+    --collect-data ytmusicapi --collect-data customtkinter `
+    --hidden-import pystray._win32 --hidden-import PIL.ImageGrab `
+    --exclude-module numpy --exclude-module pandas --exclude-module matplotlib `
+    --exclude-module unittest --exclude-module pydoc
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+$exe = Join-Path $PSScriptRoot "dist\YTM Lite.exe"
+Remove-Item $tools, $toolsZip -Recurse -Force
+
+# --- 6. Shortcut ----------------------------------------------------------------
 if (-not $CI) {
     $desktop = [Environment]::GetFolderPath("Desktop")
     $ws = New-Object -ComObject WScript.Shell
     $lnk = $ws.CreateShortcut((Join-Path $desktop "YTM Lite.lnk"))
-    $lnk.TargetPath = Join-Path $out "YTM Lite.exe"
-    $lnk.WorkingDirectory = $out
+    $lnk.TargetPath = $exe
     $lnk.Save()
 }
 
 Write-Host "`nDone!" -ForegroundColor Green
-Write-Host "  App folder : $out"
-Write-Host "  Zip        : $zip   (copy this to any Windows PC, unzip, run 'YTM Lite.exe')"
-Write-Host "  A 'YTM Lite' shortcut was added to your Desktop."
+Write-Host "  App : $exe   (one file - copy it anywhere and run it)"
