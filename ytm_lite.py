@@ -2173,6 +2173,7 @@ def selftest():
         log(f"equalizer set via IPC: {'OK' if got else 'FAIL'}")
         # direct (prefetched) loading path: per-file options must be accepted and playback must start
         ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        mpv.request("set_property", "ao", "null")  # CI machines have no sound card
         mpv.request("loadfile", "av://lavfi:sine=frequency=440:duration=5", "replace", -1,
                     f"ytdl=no,user-agent=%{len(ua)}%{ua}")
         accepted = mpv.last_error == "success"
@@ -2182,7 +2183,7 @@ def selftest():
             if not mpv.get("idle-active") and mpv.get("time-pos") is not None:
                 started = True
                 break
-        log(f"direct load with options: accepted={accepted} started={started} ua={mpv.get('user-agent')!r}")
+        log(f"direct load with options: accepted={accepted} started={started}")
         ok = ok and accepted and started
         mpv.request("stop")
         ok = ok and bool(got)
