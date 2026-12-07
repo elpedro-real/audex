@@ -189,6 +189,16 @@ def short(text, n):
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
+def av_blocked_text(how):
+    what = {"deleted": "removed", "blocked": "blocked", "killed": "stopped"}.get(how, "blocked")
+    return (f"Your antivirus {what} YTM Lite's audio engine (mpv.exe), so songs can't play.\n\n"
+            "mpv is a well-known open-source media player; this is a false alarm that happens with small "
+            "apps that aren't from a big company.\n\n"
+            "To fix it, open your antivirus (Windows Security \u2192 Virus & threat protection \u2192 "
+            "Protection history), restore / allow mpv.exe, or add this folder as an exclusion:\n\n"
+            f"{TOOLS_DIR}\n\nThen start YTM Lite again.")
+
+
 def find_exe(name):
     exe = name + (".exe" if IS_WIN else "")
     for c in (os.path.join(HERE, exe), os.path.join(TOOLS_DIR, exe), os.path.join(HERE, name, exe), shutil.which(name),
@@ -539,6 +549,9 @@ class MPV:
 
     def __init__(self):
         mpv = find_exe("mpv")
+        if not mpv and FROZEN:
+            # the single exe always unpacks mpv.exe; if it's gone, an antivirus quarantined it
+            raise RuntimeError(av_blocked_text("deleted"))
         if not mpv:
             raise RuntimeError(
                 "mpv was not found.\n\nInstall mpv (https://mpv.io/installation/) and make sure it is "
@@ -560,9 +573,16 @@ class MPV:
         self.last_error = None
         # media keys are handled by YTM Lite itself (so Next/Previous work); older mpv lacks the option
         for extra in (["--media-controls=no"], []):
-            self.proc = subprocess.Popen(base + extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL,
-                                         creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+            try:
+                self.proc = subprocess.Popen(base + extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL,
+                                             creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+            except OSError as e:
+                log(f"mpv could not be started: {e!r}")
+                # 225 = "contains a virus", 5 = access denied, 1260 = blocked by policy, 2 = removed meanwhile
+                if IS_WIN and getattr(e, "winerror", None) in (2, 5, 225, 1260, 4551):
+                    raise RuntimeError(av_blocked_text("blocked"))
+                raise RuntimeError(f"Could not start mpv: {e}")
             try:
                 self._connect()
                 return
@@ -570,7 +590,7 @@ class MPV:
                 if self.proc.poll() is None:
                     raise
                 log(f"mpv exited with {extra}, retrying without")
-        raise RuntimeError("Could not start mpv.")
+        raise RuntimeError(av_blocked_text("killed") if FROZEN else "Could not start mpv.")
 
     def _connect(self):
         deadline = time.time() + 10
@@ -2850,8 +2870,25 @@ class App:
         except RuntimeError as e:
             log(f"mpv start failed: {e}")
             from tkinter import messagebox
-            messagebox.showerror(APP, f"{e}\n\nLog file: {LOG_FILE}")
-            root.destroy()
+            if "antivirus" in str(e):
+                if messagebox.askyesno(APP, f"{e}\n\nOpen that folder now? (its path is also copied, so you "
+                                            "can paste it into the exclusion box)", icon="warning"):
+                    try:
+                        os.makedirs(TOOLS_DIR, exist_ok=True)
+                        root.clipboard_clear()
+                        root.clipboard_append(TOOLS_DIR)
+                        root.update()
+                        os.startfile(TOOLS_DIR)
+                        root.after(1500, root.destroy)
+                        root.mainloop()
+                    except Exception:
+                        pass
+            else:
+                messagebox.showerror(APP, f"{e}\n\nLog file: {LOG_FILE}")
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
             raise SystemExit(1)
         self.engine.start()
         self.engine.send("volume", self.s["volume"])

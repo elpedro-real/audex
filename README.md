@@ -4,6 +4,7 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **Fewer antivirus false alarms**: the exe is now built with its own freshly compiled launcher and proper file details (name, version, author). If an antivirus still blocks the audio engine, YTM Lite now says so and shows exactly which folder to allow, instead of silently not playing.
 - **Playback that won't start now explains itself**: a clear message for YouTube's bot check (VPNs / shared networks), region locks, unavailable songs and connection problems, and it stops after 3 failures instead of skipping through the whole queue. When you're signed in, song lookups use your account, which gets past most bot checks.
 - **Chill mode lyrics slide**: lines glide up smoothly and slowly with an eased start and stop (the next line starts moving just before it's sung, the old one fades away) instead of jumping.
 - **Settings no longer smears while scrolling**: the theme grid is drawn as one surface instead of 24 separate tiles.

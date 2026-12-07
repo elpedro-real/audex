@@ -32,8 +32,19 @@ Step "Creating build environment (one time, ~1 min)"
 if (-not (Test-Path ".build-venv")) { & $py -m venv .build-venv }
 $vpy = ".\.build-venv\Scripts\python.exe"
 & $vpy -m pip install --quiet --upgrade pip
-& $vpy -m pip install --quiet --upgrade pyinstaller py7zr -r requirements.txt
+& $vpy -m pip install --quiet --upgrade py7zr -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+# PyInstaller with its launcher compiled here rather than the prebuilt one everybody ships: antivirus
+# scanners flag that shared prebuilt launcher a lot (false positives), a freshly built one far less.
+# Needs a C compiler (Visual Studio Build Tools); falls back to the normal package without one.
+$env:PYINSTALLER_COMPILE_BOOTLOADER = "1"
+& $vpy -m pip install --quiet --force-reinstall --no-binary pyinstaller pyinstaller
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Could not compile PyInstaller's launcher (no C compiler?) - using the prebuilt one" -ForegroundColor Yellow
+    & $vpy -m pip install --quiet --upgrade pyinstaller
+    if ($LASTEXITCODE -ne 0) { throw "pip install pyinstaller failed" }
+}
+Remove-Item Env:PYINSTALLER_COMPILE_BOOTLOADER
 
 $tools = Join-Path $PSScriptRoot ".tools"
 if (Test-Path $tools) { Remove-Item $tools -Recurse -Force }
@@ -95,9 +106,32 @@ $toolsZip = Join-Path $PSScriptRoot ".pack\tools.zip"
 if ($LASTEXITCODE -ne 0) { throw "packing tools failed" }
 
 Step "Building YTM Lite.exe (one file)"
+# file details (Properties -> Details); exes without any are treated as more suspicious by antivirus
+$n = 0
+if (Get-Command git -ErrorAction SilentlyContinue) { $n = (& git rev-list --count HEAD) -as [int] }
+$ver = "1.0.$n.0"
+$v4 = $ver.Replace(".", ", ")
+@"
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=($v4), prodvers=($v4), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1,
+                    subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('CompanyName', 'Pedro'),
+      StringStruct('FileDescription', 'YTM Lite - YouTube Music player'),
+      StringStruct('FileVersion', '$ver'),
+      StringStruct('InternalName', 'YTM Lite'),
+      StringStruct('LegalCopyright', 'Pedro - github.com/elpedro-real/ytm-lite'),
+      StringStruct('OriginalFilename', 'YTM Lite.exe'),
+      StringStruct('ProductName', 'YTM Lite'),
+      StringStruct('ProductVersion', '$ver')])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"@ | Set-Content -Encoding UTF8 ".pack\version.txt"
 & $vpy -m PyInstaller ytm_lite.py `
     --name "YTM Lite" --onefile --windowed --noconfirm --clean `
-    --icon icon.ico `
+    --icon icon.ico --noupx --version-file ".pack\version.txt" `
     --add-data "$toolsZip;." `
     --collect-data ytmusicapi --collect-data customtkinter `
     --hidden-import pystray._win32 --hidden-import PIL.ImageGrab --hidden-import yt_dlp `

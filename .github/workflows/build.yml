@@ -13,6 +13,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history: the commit count is the exe's version number
 
       - uses: actions/setup-python@v5
         with:
