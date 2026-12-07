@@ -4,7 +4,10 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
-- **9 themes** (Neon, Synthwave, Crimson, Aurora, Matrix, Sunset, Ocean, OLED, Frost light) – Settings → Theme, switches instantly without stopping the music.
+- **Home** with recommendations: *Mixed for you* and *Discover* (built from what you play), *Jump back in*, YouTube Music's own home shelves, and mood/genre chips.
+- **Lyrics like Spotify**: time-synced lyrics that light up and scroll with the song (click a line to jump there). The current line also shows on Now Playing and in the overlay. Lyrics come from YouTube Music, with LRCLIB as a backup.
+- **Cover art in every list**, a like (♥) button in the player bar, a cleaner sidebar.
+- **24 themes** (new: Cyberpunk, Vaporwave, Dracula, Nord, Rose Gold, Gold, Blood Moon, Ice, Midnight, Lime, Coral Reef, Sakura, Paper, Mint, Mono).
 - **Now Playing screen** with a big cover, blurred colour backdrop and a **real live spectrum visualizer**.
 - **Pro equalizer**: drag the points on the curve, live spectrum behind it, bass/treble shelves, preamp, stereo width, volume leveler, headphone crossfeed, save your own presets.
 - **Overlay**: a floating always-on-top mini player (Overlay button, Ctrl+M, tray menu or **Ctrl+Shift+O from anywhere**). Drag it, scroll to change volume, right-click for opacity.

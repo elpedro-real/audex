@@ -65,6 +65,46 @@ THEMES = {
                   dim="#87a0c4", faint="#445a7a", accent="#4da3ff", accent2="#00e0c6", on_accent="#03162d"),
     "OLED": dict(bg="#000000", side="#000000", card="#0a0a0a", card2="#151515", hover="#202020", fg="#ffffff",
                  dim="#9a9a9a", faint="#555555", accent="#ffffff", accent2="#8c8c8c", on_accent="#000000"),
+    "Cyberpunk": dict(bg="#08080b", side="#0c0c10", card="#121217", card2="#1a1a21", hover="#25252e",
+                      fg="#f7f7ef", dim="#a3a39a", faint="#5b5b55", accent="#fcee0a", accent2="#00f0ff",
+                      on_accent="#111100"),
+    "Vaporwave": dict(bg="#110a1d", side="#150d24", card="#1c122f", card2="#26183d", hover="#33214f",
+                      fg="#fdf0ff", dim="#b49bd1", faint="#634c80", accent="#ff71ce", accent2="#01cdfe",
+                      on_accent="#25001a"),
+    "Dracula": dict(bg="#1b1c25", side="#20212c", card="#262835", card2="#2e3141", hover="#3a3d52", fg="#f8f8f2",
+                    dim="#a3a8c3", faint="#62677f", accent="#bd93f9", accent2="#ff79c6", on_accent="#1a1033"),
+    "Nord": dict(bg="#20242c", side="#242933", card="#2b303b", card2="#333a47", hover="#3d4555", fg="#eceff4",
+                 dim="#a7b1c2", faint="#667085", accent="#88c0d0", accent2="#b48ead", on_accent="#10222a"),
+    "Rose Gold": dict(bg="#120d0e", side="#171112", card="#1e1617", card2="#281d1f", hover="#35272a",
+                      fg="#fff3f0", dim="#c4a39f", faint="#6e5753", accent="#f6a5b4", accent2="#e8c39e",
+                      on_accent="#2a0d14"),
+    "Gold": dict(bg="#0a0907", side="#0e0d0a", card="#15130e", card2="#1d1a13", hover="#29251b", fg="#fbf6ea",
+                 dim="#b3a98f", faint="#625b49", accent="#e9c46a", accent2="#c08a3e", on_accent="#1d1400"),
+    "Blood Moon": dict(bg="#0b0505", side="#100707", card="#170a0a", card2="#210e0e", hover="#2e1414",
+                       fg="#fff0f0", dim="#c08f8f", faint="#6b4545", accent="#ff3b3b", accent2="#ff9b3b",
+                       on_accent="#ffffff"),
+    "Ice": dict(bg="#060b10", side="#081017", card="#0c1720", card2="#12202c", hover="#1a2c3c", fg="#effaff",
+                dim="#8fb3c7", faint="#4a6677", accent="#9be7ff", accent2="#c8b6ff", on_accent="#04202b"),
+    "Sakura": dict(bg="#fff6f8", side="#fdecf1", card="#ffffff", card2="#fceef2", hover="#f8e0e8", fg="#2a1520",
+                   dim="#8a6474", faint="#c3a3b0", accent="#e64980", accent2="#ff8fab", on_accent="#ffffff",
+                   light=True),
+    "Paper": dict(bg="#f6f4ef", side="#efece5", card="#fffdf9", card2="#f1eee7", hover="#e8e4da", fg="#1c1b18",
+                  dim="#6b675e", faint="#a8a397", accent="#1c1b18", accent2="#8a6a3c", on_accent="#ffffff",
+                  light=True),
+    "Midnight": dict(bg="#070914", side="#0a0d1c", card="#0f1326", card2="#161b33", hover="#1f2644",
+                     fg="#eef0ff", dim="#8f97c4", faint="#4a5180", accent="#7c8cff", accent2="#38bdf8",
+                     on_accent="#070a2a"),
+    "Lime": dict(bg="#080a05", side="#0b0e07", card="#11150b", card2="#181e10", hover="#222a17", fg="#f3ffe6",
+                 dim="#9cad86", faint="#566147", accent="#c6ff3d", accent2="#3dffd2", on_accent="#142000"),
+    "Coral Reef": dict(bg="#061012", side="#081518", card="#0c1d21", card2="#11272c", hover="#18343a",
+                       fg="#eefcfb", dim="#88aeb0", faint="#466265", accent="#ff7a59", accent2="#ffc15e",
+                       on_accent="#2a0c00"),
+    "Mint": dict(bg="#f1faf6", side="#e6f4ee", card="#ffffff", card2="#ebf6f1", hover="#dcefe6", fg="#0f1f19",
+                 dim="#557067", faint="#9db5ac", accent="#0fa37f", accent2="#3a86ff", on_accent="#ffffff",
+                 light=True),
+    "Mono": dict(bg="#f4f4f5", side="#ebebed", card="#ffffff", card2="#efeff1", hover="#e2e2e6", fg="#09090b",
+                 dim="#5f5f68", faint="#a1a1aa", accent="#09090b", accent2="#52525b", on_accent="#ffffff",
+                 light=True),
     "Frost": dict(bg="#eef2f8", side="#e3e8f1", card="#ffffff", card2="#eef1f7", hover="#e1e7f1", fg="#11151f",
                   dim="#5d6680", faint="#9aa3b8", accent="#3a6bff", accent2="#00b8ff", on_accent="#ffffff",
                   light=True),
@@ -284,6 +324,15 @@ def draw_icon(name, color, size=24, scale=2):
     elif name == "save":
         d.rounded_rectangle(box(.16, .14, .84, .86), radius=S * .08, outline=c, width=w)
         d.rectangle(box(.32, .14, .68, .38), fill=c)
+    elif name == "home":
+        d.polygon([P(.5, .12), P(.12, .46), P(.22, .46), P(.22, .86), P(.78, .86), P(.78, .46), P(.88, .46)],
+                  outline=c, width=w)
+        d.rounded_rectangle(box(.42, .58, .58, .86), radius=S * .03, fill=c)
+    elif name == "lyrics":
+        d.rounded_rectangle(box(.1, .14, .9, .7), radius=S * .14, outline=c, width=w)
+        d.polygon([P(.24, .66), P(.24, .9), P(.46, .68)], fill=c)
+        for y, x1 in ((.33, .74), (.5, .58)):
+            d.line([P(.26, y), P(x1, y)], fill=c, width=max(2, int(w * .8)))
     elif name == "trash":
         d.line([P(.18, .26), P(.82, .26)], fill=c, width=w)
         d.line([P(.4, .16), P(.6, .16)], fill=c, width=w)
@@ -328,6 +377,23 @@ def placeholder_cover(px):
     note = draw_icon("note", mix(T["card2"], T["fg"], .35), size=px // 4, scale=2)
     im.alpha_composite(note, ((px - note.width) // 2, (px - note.height) // 2))
     return rounded(im, px // 8)
+
+
+def cover_colour(im):
+    """The most vivid average colour of a cover (for the lyrics background)."""
+    import colorsys
+    px = list(im.convert("RGB").resize((24, 24)).getdata())
+    vivid = [p for p in px if max(p) - min(p) > 40 and max(p) > 60]
+    src = vivid if len(vivid) > 30 else px
+    r, g, b = (sum(p[i] for p in src) / len(src) / 255 for i in range(3))
+    h, l, s_ = colorsys.rgb_to_hls(r, g, b)
+    r, g, b = colorsys.hls_to_rgb(h, max(0.32, min(0.55, l)), min(1.0, s_ * 1.25 + 0.08))
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def greeting():
+    h = time.localtime().tm_hour
+    return "Good morning" if 5 <= h < 12 else ("Good afternoon" if 12 <= h < 18 else "Good evening")
 
 
 def hires(url, px=544):
@@ -868,27 +934,204 @@ def parse_login(raw):
     return cookie, authuser
 
 
+def _secs(text):
+    try:
+        parts = [int(x) for x in str(text).split(":")]
+    except ValueError:
+        return 0
+    n = 0
+    for x in parts:
+        n = n * 60 + x
+    return n
+
+
+def parse_lrc(text):
+    out = []
+    for ln in (text or "").splitlines():
+        tags = re.findall(r"\[(\d+):(\d+(?:[.:]\d+)?)\]", ln)
+        words = re.sub(r"\[[^\]]*\]", "", ln).strip()
+        for m, sec in tags:
+            out.append((int(m) * 60 + float(sec.replace(":", ".")), words))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def clean_title(title):
+    t = re.sub(r"\s*[\(\[][^)\]]*(official|video|audio|lyric|visuali[sz]er|\bmv\b|\bhd\b|4k|remaster)[^)\]]*[\)\]]",
+               "", title or "", flags=re.I)
+    return re.sub(r"\s+", " ", t).strip() or (title or "")
+
+
+def lrclib_lyrics(track):
+    """Free lyrics database with time-synced lyrics (lrclib.net)."""
+    hdr = {"User-Agent": "YTM Lite (https://github.com/elpedro-real/ytm-lite)"}
+    title = clean_title(track.get("title"))
+    artist = re.split(r",| & | x | feat\.? | ft\.? ", track.get("artist") or "", flags=re.I)[0].strip()
+    if " - " in title and not artist:
+        artist, title = [x.strip() for x in title.split(" - ", 1)]
+    data = None
+    dur = _secs(track.get("dur"))
+    if dur and artist:
+        r = requests.get("https://lrclib.net/api/get", headers=hdr, timeout=10,
+                         params={"track_name": title, "artist_name": artist, "duration": dur})
+        if r.status_code == 200:
+            data = r.json()
+    if not data:
+        r = requests.get("https://lrclib.net/api/search", headers=hdr, timeout=10,
+                         params={"track_name": title, "artist_name": artist} if artist else {"q": title})
+        if r.status_code == 200:
+            hits = [h for h in r.json() if not h.get("instrumental")]
+            if dur:
+                hits.sort(key=lambda h: abs((h.get("duration") or 0) - dur))
+            hits.sort(key=lambda h: not h.get("syncedLyrics"))
+            data = hits[0] if hits else None
+    if not data:
+        return None
+    if data.get("syncedLyrics"):
+        lines = parse_lrc(data["syncedLyrics"])
+        if lines:
+            return {"synced": True, "lines": lines, "source": "Lyrics from LRCLIB"}
+    if data.get("plainLyrics"):
+        return {"synced": False, "lines": [(None, x) for x in data["plainLyrics"].splitlines()],
+                "source": "Lyrics from LRCLIB"}
+    return None
+
+
+def fetch_lyrics(yt, track):
+    """Time-synced lyrics when possible: YouTube Music first, then LRCLIB."""
+    res = None
+    try:
+        wp = yt.get_watch_playlist(videoId=track["id"], limit=1)
+        bid = wp.get("lyrics")
+        if bid:
+            ly = yt.get_lyrics(bid, timestamps=True)
+            if ly and ly.get("lyrics"):
+                src = (ly.get("source") or "").replace("Source:", "Lyrics from").strip()
+                if ly.get("hasTimestamps"):
+                    res = {"synced": True, "lines": [(x.start_time / 1000.0, x.text) for x in ly["lyrics"]],
+                           "source": src}
+                else:
+                    res = {"synced": False, "lines": [(None, x) for x in ly["lyrics"].splitlines()], "source": src}
+    except Exception:
+        log("youtube lyrics failed\n" + traceback.format_exc())
+    if not res or not res["synced"]:
+        try:
+            lr = lrclib_lyrics(track)
+            if lr and (lr["synced"] or not res):
+                res = lr
+        except Exception:
+            log("lrclib failed\n" + traceback.format_exc())
+    return res
+
+
+def item_from_home(r):
+    """A YouTube Music home-shelf entry -> our item dict."""
+    if r.get("videoId"):
+        return track_from(r)
+    thumb = pick_thumb(r.get("thumbnails"), 226)
+    if r.get("playlistId"):
+        desc = r.get("description") or ""
+        return {"kind": "playlist", "id": r["playlistId"], "title": r.get("title") or "Playlist",
+                "artist": short(desc, 60), "dur": "", "thumb": thumb}
+    bid = r.get("browseId") or ""
+    if bid.startswith("MPREb"):
+        artists = ", ".join(a.get("name", "") for a in (r.get("artists") or []) if isinstance(a, dict))
+        return {"kind": "album", "id": bid, "title": r.get("title") or "Album",
+                "artist": artists or str(r.get("year") or "Album"), "dur": "", "thumb": thumb}
+    if bid.startswith("UC"):
+        subs = r.get("subscribers")
+        return {"kind": "artist", "id": bid, "title": r.get("title") or "Artist",
+                "artist": f"{subs} subscribers" if subs else "Artist", "dur": "", "thumb": thumb}
+    if bid.startswith("VL"):
+        return {"kind": "playlist", "id": bid[2:], "title": r.get("title") or "Playlist", "artist": "", "dur": "",
+                "thumb": thumb}
+    return None
+
+
 def link_for(item):
     if item["kind"] == "song":
         return f"https://music.youtube.com/watch?v={item['id']}"
-    if item["kind"] == "album":
-        return f"https://music.youtube.com/browse/{item['id']}"
+    if item["kind"] in ("album", "artist"):
+        return f"https://music.youtube.com/{'channel' if item['kind'] == 'artist' else 'browse'}/{item['id']}"
     return f"https://music.youtube.com/playlist?list={item['id']}"
 
 
 # ---------------------------------------------------------------- list widget
+class Thumbs:
+    """Small cover images for lists: downloaded by 4 background workers, cached, turned into Tk images."""
+
+    def __init__(self, post):
+        self.post = post
+        self.cache = {}
+        self.waiting = {}
+        self.q = queue.Queue()
+        self.lock = threading.Lock()
+        for _ in range(4):
+            threading.Thread(target=self._work, daemon=True).start()
+
+    def get(self, url, px, cb):
+        key = (url, px)
+        if key in self.cache:
+            return self.cache[key]
+        with self.lock:
+            if key in self.waiting:
+                self.waiting[key].append(cb)
+                return None
+            self.waiting[key] = [cb]
+        self.q.put(key)
+        return None
+
+    def _work(self):
+        while True:
+            url, px = key = self.q.get()
+            im = None
+            try:
+                r = requests.get(url, timeout=10)
+                r.raise_for_status()
+                im = Image.open(io.BytesIO(r.content)).convert("RGB")
+                w, h = im.size
+                m = min(w, h)
+                im = im.crop(((w - m) // 2, (h - m) // 2, (w + m) // 2, (h + m) // 2)).resize((px, px), Image.LANCZOS)
+                im = rounded(im, max(4, px // 7))
+            except Exception:
+                pass
+            self.post(("call", lambda k=key, i=im: self._done(k, i)))
+
+    def _done(self, key, im):
+        with self.lock:
+            cbs = self.waiting.pop(key, [])
+        if im is None:
+            return
+        try:
+            ph = ImageTk.PhotoImage(im)
+        except tk.TclError:
+            return
+        if len(self.cache) > 400:
+            self.cache.pop(next(iter(self.cache)))
+        self.cache[key] = ph
+        for cb in cbs:
+            try:
+                cb(ph)
+            except tk.TclError:
+                pass
+
+
 class ItemList(ctk.CTkFrame):
-    """A fast, styled track/playlist list (ttk.Treeview inside a rounded card)."""
+    """A fast, styled list with cover art (ttk.Treeview inside a rounded card)."""
 
     def __init__(self, master, app, on_activate, menu=None, on_delete=None, extra_heading=""):
         super().__init__(master, fg_color=T["card"], corner_radius=16, border_width=1,
                          border_color=mix(T["card"], T["accent"], .12))
         self.app, self.on_activate, self.menu, self.on_delete = app, on_activate, menu, on_delete
         self.items = []
-        t = self.tree = ttk.Treeview(self, columns=("n", "title", "artist", "extra"), show="headings",
+        self.gen = 0
+        self.px = int(40 * app.sc)
+        t = self.tree = ttk.Treeview(self, columns=("title", "artist", "extra"), show="tree headings",
                                      selectmode="browse", style="YT.Treeview")
-        for col, txt, w, stretch, anchor in (("n", "#", 46, False, "center"), ("title", "TITLE", 330, True, "w"),
-                                             ("artist", "ARTIST", 220, True, "w"),
+        t.heading("#0", text="")
+        t.column("#0", width=int(self.px + 26 * app.sc), minwidth=int(self.px + 26 * app.sc), stretch=False)
+        for col, txt, w, stretch, anchor in (("title", "TITLE", 360, True, "w"),
+                                             ("artist", "ARTIST", 230, True, "w"),
                                              ("extra", extra_heading, 96, False, "e")):
             t.heading(col, text=txt, anchor=anchor)
             t.column(col, width=w, minwidth=40, stretch=stretch, anchor=anchor)
@@ -907,18 +1150,28 @@ class ItemList(ctk.CTkFrame):
 
     def set(self, items, cur=-1):
         self.items = list(items)
+        self.gen += 1
+        gen = self.gen
         t = self.tree
         t.delete(*t.get_children())
+        ph0 = self.app.list_placeholder(self.px)
         for i, it in enumerate(self.items):
-            t.insert("", "end", iid=str(i), tags=("cur",) if i == cur else (),
-                     values=("▶" if i == cur else i + 1, it.get("title", ""), it.get("artist", ""), it.get("dur", "")))
+            ph = None
+            url = it.get("thumb")
+            if url:
+                ph = self.app.thumbs.get(url, self.px, lambda im, iid=str(i): gen == self.gen and t.item(iid, image=im))
+            title = ("▶  " if i == cur else "") + (it.get("title") or "")
+            extra = it.get("dur", "") if it.get("kind", "song") == "song" else (it.get("dur") or it["kind"].title())
+            t.insert("", "end", iid=str(i), image=ph or ph0, tags=("cur",) if i == cur else (),
+                     values=(title, it.get("artist", ""), extra))
         if 0 <= cur < len(self.items):
             t.see(str(cur))
 
     def message(self, text):
         self.items = []
+        self.gen += 1
         self.tree.delete(*self.tree.get_children())
-        self.tree.insert("", "end", values=("", text, "", ""), tags=("msg",))
+        self.tree.insert("", "end", values=(text, "", ""), tags=("msg",))
 
     def selected(self):
         s = self.tree.selection()
@@ -1117,6 +1370,11 @@ class NowPlaying:
         self.bars = []
         self.c.bind("<Configure>", lambda e: self._schedule_layout())
         self.c.tag_bind("upnext", "<Button-1>", self._click_next)
+        self.c.tag_bind("lyrbtn", "<Button-1>", lambda e: app.show("lyrics"))
+        self.c.tag_bind("lyrbtn", "<Enter>", lambda e: self.c.configure(cursor="hand2"))
+        self.c.tag_bind("lyrbtn", "<Leave>", lambda e: self.c.configure(cursor=""))
+        self.line_id = None
+        self._line = None
 
     def _schedule_layout(self):
         if self._bg_job:
@@ -1132,6 +1390,7 @@ class NowPlaying:
         c, sc = self.c, self.sc
         w, h = max(300, c.winfo_width()), max(300, c.winfo_height())
         c.delete("all")
+        self._line = None
         # backdrop
         if self.cover_src is not None:
             bg = self.cover_src.convert("RGB").resize((max(8, w // 10), max(8, h // 10)), Image.BILINEAR)
@@ -1179,6 +1438,20 @@ class NowPlaying:
         if t and t.get("album"):
             c.create_text(tx, y + 28 * sc, text=t["album"], anchor="nw", fill=T["faint"], width=tw,
                           font=(FONT, -int(14 * sc)))
+        if t:
+            by = y + 62 * sc
+            bw, bh = int(118 * sc), int(34 * sc)
+            pill = Image.new("RGBA", (bw * 2, bh * 2), (0, 0, 0, 0))
+            ImageDraw.Draw(pill).rounded_rectangle([1, 1, bw * 2 - 2, bh * 2 - 2], radius=bh, outline=T["accent"],
+                                                   width=max(2, int(3 * sc)), fill=rgb(T["bg"]) + (150,))
+            self._imgs["lyr"] = ImageTk.PhotoImage(pill.resize((bw, bh), Image.LANCZOS))
+            c.create_image(tx, by, image=self._imgs["lyr"], anchor="nw", tags=("lyrbtn",))
+            c.create_text(tx + bw / 2, by + bh / 2, text="♪  LYRICS", fill=T["accent"],
+                          font=(HEAD, -int(13 * sc), "bold"), tags=("lyrbtn",))
+            self.line_id = c.create_text(tx, by + bh + 22 * sc, text="", anchor="nw", fill=T["fg"], width=tw,
+                                         font=(HEAD, -int(20 * sc), "bold"))
+        else:
+            self.line_id = None
         # visualizer
         vy0 = pad + size + int(36 * sc)
         vy1 = h - int(64 * sc)
@@ -1208,6 +1481,11 @@ class NowPlaying:
                 if x > w - pad:
                     break
 
+    def set_line(self, text):
+        if self.line_id and text != self._line:
+            self._line = text
+            self.c.itemconfigure(self.line_id, text=("“" + text + "”") if text else "")
+
     def _click_next(self, e):
         for tag in self.c.gettags("current"):
             if tag.startswith("q") and tag[1:].isdigit():
@@ -1234,6 +1512,172 @@ class NowPlaying:
             base = y1 - refl
             self.c.coords(r1, xa, base - hgt, xb, base)
             self.c.coords(r2, xa, base + 2, xb, base + 2 + hgt * 0.3)
+
+
+# ---------------------------------------------------------------- lyrics
+class LyricsView:
+    """Spotify-style lyrics: big lines on the song's colour, the current line lights up and scrolls into place."""
+
+    def __init__(self, master, app):
+        self.app = app
+        self.sc = app.sc
+        self.c = tk.Canvas(master, bg=T["bg"], highlightthickness=0)
+        self.data = None
+        self.state = "empty"  # empty / loading / none / ok
+        self.cur = -2
+        self.offset = 0.0
+        self.ys = []
+        self.manual_until = 0.0
+        self.colour = None
+        self._img = None
+        self._job = None
+        self.c.bind("<Configure>", lambda e: self._schedule())
+        self.c.bind("<MouseWheel>", lambda e: self._wheel(1 if e.delta > 0 else -1))
+        self.c.bind("<Button-4>", lambda e: self._wheel(1))
+        self.c.bind("<Button-5>", lambda e: self._wheel(-1))
+        self.c.tag_bind("line", "<Button-1>", self._click)
+        self.c.tag_bind("line", "<Enter>", lambda e: self.c.configure(cursor="hand2") if self._synced() else None)
+        self.c.tag_bind("line", "<Leave>", lambda e: self.c.configure(cursor=""))
+
+    def _synced(self):
+        return bool(self.data and self.data.get("synced"))
+
+    def _schedule(self):
+        if self._job:
+            self.c.after_cancel(self._job)
+        self._job = self.c.after(80, self.layout)
+
+    def set(self, state, data=None, colour=None):
+        self.state, self.data = state, data
+        if colour:
+            self.colour = colour
+        self.cur = -2
+        self.manual_until = 0
+        self.layout()
+
+    def set_colour(self, colour):
+        self.colour = colour
+        self.layout()
+
+    def _palette(self):
+        base = self.colour or T["accent"]
+        if T.get("light"):
+            bg = mix(base, "#ffffff", .78)
+            return bg, mix(bg, "#000000", .88), mix(bg, "#000000", .45), mix(bg, "#000000", .28)
+        bg = mix(mix(base, "#000000", .55), T["bg"], .25)
+        return bg, "#ffffff", mix(bg, "#ffffff", .5), mix(bg, "#ffffff", .3)
+
+    def layout(self):
+        self._job = None
+        c, sc = self.c, self.sc
+        w, h = max(300, c.winfo_width()), max(200, c.winfo_height())
+        c.delete("all")
+        bg, cur_c, past_c, fut_c = self._palette()
+        self.cols = (cur_c, past_c, fut_c)
+        grad = gradient(w, h, bg, mix(bg, T["bg"], .75), vertical=True)
+        self._img = ImageTk.PhotoImage(grad)
+        c.create_image(0, 0, image=self._img, anchor="nw")
+        c.configure(bg=bg)
+        t = self.app.current()
+        pad = int(56 * sc)
+        band = int(96 * sc)
+        fade = gradient(w, band, bg, bg, vertical=True).convert("RGBA")
+        alpha = Image.new("L", (1, band))
+        for yy in range(band):
+            alpha.putpixel((0, yy), 255 if yy < band * .55 else int(255 * (1 - (yy - band * .55) / (band * .45))))
+        fade.putalpha(alpha.resize((w, band)))
+        self._hdr = ImageTk.PhotoImage(fade)
+        c.create_image(0, 0, image=self._hdr, anchor="nw", tags=("hdr",))
+        c.create_text(pad, int(28 * sc), anchor="nw", fill=past_c, font=(HEAD, -int(13 * sc), "bold"), tags=("hdr",),
+                      text=("LYRICS  ·  " + short(f"{t['title']} — {t.get('artist', '')}", 70).upper()) if t else "LYRICS")
+        self.ys = []
+        self.offset = 0.0
+        if self.state != "ok" or not self.data or not self.data.get("lines"):
+            msg = {"empty": "Lyrics show up here when a song is playing.",
+                   "loading": "Loading lyrics…",
+                   "none": "No lyrics found for this song."}.get(self.state, "")
+            c.create_text(w / 2, h / 2, text=msg, fill=cur_c, font=(HEAD, -int(28 * sc), "bold"), width=w - 2 * pad)
+            return
+        font = (HEAD, -int(30 * sc), "bold")
+        y = h * 0.36 if self._synced() else int(90 * sc)
+        gap = int(22 * sc)
+        for i, (ts, text) in enumerate(self.data["lines"]):
+            text = text.strip() or "♪"
+            tid = c.create_text(pad, y, text=text, anchor="nw", fill=fut_c if self._synced() else cur_c, font=font,
+                                width=min(w - 2 * pad, int(980 * sc)), tags=("line", "l", f"i{i}"))
+            bb = c.bbox(tid)
+            self.ys.append((y, bb[3] if bb else y + 36 * sc))
+            y = (bb[3] if bb else y + 36 * sc) + gap
+        src = self.data.get("source") or ""
+        if src:
+            c.create_text(pad, y + gap, text=src, anchor="nw", fill=past_c, font=(FONT, -int(12 * sc)), tags=("l",))
+            y += 3 * gap
+        self.bottom = y + h * 0.4
+        c.tag_raise("hdr")
+        self.cur = -2
+        self.tick(force=True)
+
+    def _line_at(self, pos):
+        lines = self.data["lines"]
+        i = -1
+        for k, (ts, _) in enumerate(lines):
+            if ts is not None and ts <= pos:
+                i = k
+            elif ts is not None and ts > pos:
+                break
+        return i
+
+    def tick(self, force=False):
+        if self.state != "ok" or not self.ys:
+            return
+        h = max(200, self.c.winfo_height())
+        if not self._synced():
+            return
+        i = self._line_at(self.app.est_pos() + 0.2)
+        if i != self.cur or force:
+            cur_c, past_c, fut_c = self.cols
+            for k in range(len(self.ys)):
+                self.c.itemconfigure(f"i{k}", fill=cur_c if k == i else (past_c if k < i else fut_c))
+            self.cur = i
+        if time.time() < self.manual_until:
+            return
+        k = max(0, i)
+        y0, y1 = self.ys[k]
+        target = (y0 + y1) / 2 - h * 0.4
+        target = max(0.0, target)
+        d = target - self.offset
+        if abs(d) > 0.5:
+            step = d * (1 if force else 0.16)
+            self.c.move("l", 0, -step)
+            self.offset += step
+
+    def _wheel(self, direction):
+        if self.state != "ok" or not self.ys:
+            return
+        step = 70 * self.sc * direction
+        h = self.c.winfo_height()
+        new = max(0.0, min(max(0.0, self.bottom - h), self.offset - step))
+        self.c.move("l", 0, -(new - self.offset))
+        self.offset = new
+        self.manual_until = time.time() + 4
+
+    def _click(self, e):
+        if not self._synced():
+            return
+        for tag in self.c.gettags("current"):
+            if tag.startswith("i") and tag[1:].isdigit():
+                ts = self.data["lines"][int(tag[1:])][0]
+                if ts is not None:
+                    self.app.seek_to(max(0.0, ts - 0.05))
+                    self.manual_until = 0
+
+    def current_line(self):
+        if self.state != "ok" or not self._synced():
+            return None
+        i = self._line_at(self.app.est_pos() + 0.2)
+        if i < 0:
+            return None
+        return self.data["lines"][i][1].strip() or "♪"
 
 
 # ---------------------------------------------------------------- floating overlay
@@ -1353,9 +1797,20 @@ class Overlay:
         frac = (pos / dur) if dur else 0
         self.prog.coords(self.prog_fg, 2, y, 2 + max(0, min(1, frac)) * (w - 4), y)
 
+    def set_line(self, text):
+        if text == getattr(self, "_line", None):
+            return
+        self._line = text
+        if text:
+            self.artist.configure(text="♪ " + short(text, 34), text_color=T["accent"])
+        else:
+            t = self.app.current()
+            self.artist.configure(text=short(t.get("artist", "") if t else "Nothing playing", 40), text_color=T["dim"])
+
     def refresh(self):
         t = self.app.current()
-        self.title.configure(text=short(t["title"] if t else "YTM Lite", 30))
+        self._line = None
+        self.title.configure(text=short(t["title"] if t else "YTM Lite", 26))
         self.artist.configure(text=short(t.get("artist", "") if t else "Nothing playing", 40))
         self.app._set_cover(self.cover, t.get("thumb") if t else None, 64)
 
@@ -1422,6 +1877,18 @@ class App:
         self._anim_on = False
         self._np_cover = None
         self.ic = {}
+        self.thumbs = Thumbs(self.ui.put)
+        self._list_ph = {}
+        self.lyrics_cache = {}
+        self.lyrics_vid = None
+        self.cover_col = None
+        self._pos_at = (0.0, time.time())
+        self.demo_pos = None
+        self._lyr_on = False
+        self.home_data = None
+        self.home_mood = None
+        self.home_loading = False
+        self._home_n = 0
 
         apply_theme_globals(self.s["theme"])
         self.sc = max(1.0, root.winfo_fpixels("1i") / 96.0)
@@ -1442,7 +1909,7 @@ class App:
         self.apply_eq(save=False)
         self._start_tray()
         start_hotkeys(self.ui.put, self)
-        self.show("now" if self.s.get("start_page") == "now" else "search")
+        self.show("now" if self.s.get("start_page") == "now" else "home")
         if self.s.get("overlay_on"):
             self.root.after(400, self.toggle_overlay)
         self.root.after(80, self._pump)
@@ -1540,7 +2007,10 @@ class App:
         st.theme_use("clam")
         st.layout("YT.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         st.configure("YT.Treeview", background=T["card"], fieldbackground=T["card"], foreground=T["fg"],
-                     borderwidth=0, rowheight=int(36 * self.sc), font=(FONT, 10), relief="flat")
+                     borderwidth=0, rowheight=int(54 * self.sc), font=(FONT, 10), relief="flat", indent=0)
+        st.layout("YT.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.image", {"side": "left", "sticky": ""}), ("Treeitem.text", {"side": "left", "sticky": "nswe"})]})])
+        st.configure("YT.Treeview.Item", padding=(int(12 * self.sc), 0))
         st.map("YT.Treeview", background=[("selected", mix(T["card"], T["accent"], .16))],
                foreground=[("selected", T["fg"])])
         st.configure("YT.Treeview.Heading", background=T["card"], foreground=T["faint"], borderwidth=0,
@@ -1552,6 +2022,12 @@ class App:
         self.f_small = ctk.CTkFont(family=FONT, size=11)
         self.f_bold = ctk.CTkFont(family=FONT, size=13, weight="bold")
         self.f_num = ctk.CTkFont(family=HEAD, size=12)
+
+    def list_placeholder(self, px):
+        key = (px, T["accent"], T["card"])
+        if key not in self._list_ph:
+            self._list_ph[key] = ImageTk.PhotoImage(placeholder_cover(px))
+        return self._list_ph[key]
 
     def icon(self, name, color=None, size=20):
         color = color or T["dim"]
@@ -1634,7 +2110,7 @@ class App:
         sb.grid(row=0, column=0, sticky="nsw")
         sb.pack_propagate(False)
         logo = ctk.CTkFrame(sb, fg_color="transparent")
-        logo.pack(fill="x", padx=20, pady=(22, 26))
+        logo.pack(fill="x", padx=20, pady=(22, 20))
         li = app_icon(96, T["accent"], T["accent2"])
         ctk.CTkLabel(logo, text="", image=ctk.CTkImage(li, li, size=(34, 34))).pack(side="left")
         tx = ctk.CTkFrame(logo, fg_color="transparent")
@@ -1644,14 +2120,17 @@ class App:
         ctk.CTkLabel(tx, text="music, lighter", font=ctk.CTkFont(family=HEAD, size=11),
                      text_color=T["accent"], height=14).pack(anchor="w")
         self.nav = {}
-        for key, label, ic in (("now", "Now Playing", "now"), ("search", "Search", "search"),
+        for key, label, ic in (("home", "Home", "home"), ("now", "Now Playing", "now"),
+                               ("lyrics", "Lyrics", "lyrics"), ("search", "Search", "search"),
                                ("library", "Library", "library"), ("queue", "Queue", "queue"),
                                ("eq", "Equalizer", "eq"), ("settings", "Settings", "settings")):
-            row = ctk.CTkFrame(sb, fg_color="transparent", height=44)
-            row.pack(fill="x", padx=12, pady=2)
+            if key == "search":
+                ctk.CTkFrame(sb, fg_color=mix(T["side"], T["fg"], .07), height=1).pack(fill="x", padx=26, pady=8)
+            row = ctk.CTkFrame(sb, fg_color="transparent", height=40)
+            row.pack(fill="x", padx=12, pady=1)
             ind = ctk.CTkFrame(row, width=4, height=22, corner_radius=2, fg_color="transparent")
             ind.pack(side="left", padx=(0, 6))
-            b = ctk.CTkButton(row, text="  " + label, anchor="w", height=42, corner_radius=12, font=self.f_bold,
+            b = ctk.CTkButton(row, text="  " + label, anchor="w", height=40, corner_radius=12, font=self.f_bold,
                               fg_color="transparent", hover_color=T["hover"], text_color=T["dim"],
                               image=self.icon(ic, T["dim"], 20), command=lambda k=key: self.show(k))
             b.pack(side="left", fill="x", expand=True)
@@ -1660,15 +2139,15 @@ class App:
                            fg_color=mix(T["side"], T["accent"], .1), hover_color=mix(T["side"], T["accent"], .2),
                            text_color=T["fg"], image=self.icon("overlay", T["accent"], 20), command=self.toggle_overlay,
                            border_width=1, border_color=mix(T["side"], T["accent"], .35))
-        ov.pack(fill="x", padx=22, pady=(18, 0))
-        ctk.CTkLabel(sb, text="Ctrl+Shift+O from anywhere", font=self.f_small, text_color=T["faint"]).pack(pady=(4, 0))
         self.acct_badge = ctk.CTkLabel(sb, text="", font=self.f_small, text_color=T["faint"], anchor="w")
-        self.acct_badge.pack(side="bottom", fill="x", padx=24, pady=18)
+        self.acct_badge.pack(side="bottom", fill="x", padx=24, pady=(6, 16))
+        ov.pack(side="bottom", fill="x", padx=22)
 
         self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=0)
         self.main.grid(row=0, column=1, sticky="nsew")
         self.pages = {}
-        for name, builder in (("now", self._page_now), ("search", self._page_search),
+        for name, builder in (("home", self._page_home), ("lyrics", self._page_lyrics),
+                              ("now", self._page_now), ("search", self._page_search),
                               ("library", self._page_library), ("queue", self._page_queue),
                               ("eq", self._page_eq), ("settings", self._page_settings),
                               ("collection", self._page_collection)):
@@ -1685,8 +2164,10 @@ class App:
             self.prev_page = self.page
         for p in self.pages.values():
             p.pack_forget()
-        if name == "now":
+        if name in ("now", "lyrics"):
             self.pages[name].pack(fill="both", expand=True)
+        elif name == "home":
+            self.pages[name].pack(fill="both", expand=True, padx=(26, 8), pady=(20, 0))
         else:
             self.pages[name].pack(fill="both", expand=True, padx=34, pady=(28, 14))
         self.page = name
@@ -1705,7 +2186,15 @@ class App:
             self.np.layout()
         elif name == "eq":
             self.eqc.redraw()
+        elif name == "lyrics":
+            self.lyr.layout()
+        elif name == "home":
+            if self.home_data is None:
+                self.load_home()
+            elif not self.home_body.winfo_children():
+                self.render_home()
         self._update_anim()
+        self._update_lyr()
 
     def toast(self, text, ms=3200):
         try:
@@ -1717,6 +2206,200 @@ class App:
             pass
 
     # ------------------------------------------------ pages
+    def _page_lyrics(self, f):
+        self.lyr = LyricsView(f, self)
+        self.lyr.colour = self.cover_col
+        self.lyr.c.pack(fill="both", expand=True)
+
+    def _page_home(self, outer):
+        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+                                   scrollbar_button_hover_color=T["hover"])
+        f.pack(fill="both", expand=True)
+        top = ctk.CTkFrame(f, fg_color="transparent")
+        top.pack(fill="x", padx=8)
+        self.heading(top, greeting(), "Fresh picks from YouTube Music, mixed with what you've been playing.").pack(
+            side="left")
+        self.pill(top, "Refresh", lambda: self.load_home(force=True)).pack(side="right", anchor="n", pady=(6, 0))
+        self.home_moods = ctk.CTkFrame(f, fg_color="transparent", height=1)
+        self.home_moods.pack(fill="x", padx=8, pady=(12, 4))
+        self.home_body = ctk.CTkFrame(f, fg_color="transparent", height=1)
+        self.home_body.pack(fill="both", expand=True)
+        outer.bind("<Configure>", lambda e: self.later("home-resize", 250, self._home_resized))
+
+    def _home_cols(self):
+        w = self.pages["home"].winfo_width() / max(1.0, ctk.ScalingTracker.get_widget_scaling(self.main))
+        return max(3, int((w - 70) // 172))
+
+    def _home_resized(self):
+        if self.page == "home" and self.home_data is not None and self._home_cols() != self._home_n:
+            self.render_home()
+
+    def load_home(self, force=False):
+        if self.home_loading:
+            return
+        self.home_loading = True
+        if force or self.home_data is None:
+            for w in self.home_body.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(self.home_body, text="Loading your recommendations…", font=self.f_body,
+                         text_color=T["dim"]).pack(anchor="w", padx=10, pady=20)
+        hist = list(self.s["history"])
+
+        def radio(seed, n=24):
+            wp = self.yt().get_watch_playlist(videoId=seed["id"], radio=True, limit=n)
+            return [t for t in (track_from(x) for x in wp.get("tracks", [])) if t and t["id"] != seed["id"]]
+
+        def work():
+            shelves = []
+            if hist:
+                try:
+                    tr = radio(hist[0])
+                    if tr:
+                        shelves.append({"title": "Mixed for you", "sub": f"Because you played {hist[0]['title']}",
+                                        "items": tr})
+                    if len(hist) > 3:
+                        seed = random.choice(hist[2:20])
+                        tr = radio(seed)
+                        if tr:
+                            shelves.append({"title": "Discover", "sub": f"Inspired by {seed.get('artist') or seed['title']}",
+                                            "items": tr})
+                except Exception:
+                    log("mix failed\n" + traceback.format_exc())
+            try:
+                for sh in self.yt().get_home(limit=10):
+                    items = [x for x in (item_from_home(r) for r in sh.get("contents") or []) if x]
+                    if items:
+                        shelves.append({"title": sh.get("title") or "", "items": items})
+            except Exception:
+                log("home failed\n" + traceback.format_exc())
+            moods = []
+            try:
+                for sec, cats in self.yt().get_mood_categories().items():
+                    moods += [(c["title"], c["params"]) for c in cats if c.get("params")]
+            except Exception:
+                log("moods failed\n" + traceback.format_exc())
+            return {"shelves": shelves, "moods": moods[:12]}
+
+        def done(data):
+            self.home_loading = False
+            self.home_data = data
+            self.render_home()
+
+        def fail(m):
+            self.home_loading = False
+            self.home_data = {"shelves": [], "moods": [], "error": m}
+            self.render_home()
+
+        self.task(work, done, fail)
+
+    def render_home(self):
+        if self.home_data is None:
+            return
+        for w in self.home_body.winfo_children() + self.home_moods.winfo_children():
+            w.destroy()
+        n = self._home_n = self._home_cols()
+        for j, (title, params) in enumerate(self.home_data.get("moods", [])[:9]):
+            on = self.home_mood and self.home_mood.get("title") == title
+            ctk.CTkButton(self.home_moods, text=title, height=32, corner_radius=16, width=0, font=self.f_small,
+                          fg_color=T["accent"] if on else T["card2"], text_color=T["on_accent"] if on else T["fg"],
+                          hover_color=mix(T["card2"], T["accent"], .25),
+                          command=lambda t=title, pr=params: self.open_mood(t, pr)).pack(side="left", padx=(0, 8))
+        shelves = []
+        if self.home_mood:
+            shelves.append(self.home_mood)
+        recent = [dict(x) for x in self.s["history"][:n * 2]]
+        if recent:
+            shelves.append({"title": "Jump back in", "sub": "Recently played", "items": recent})
+        shelves += self.home_data["shelves"]
+        if not shelves:
+            msg = ("Couldn't reach YouTube Music: " + self.home_data["error"]) if self.home_data.get("error") else \
+                "Play a few songs and your mixes will show up here."
+            ctk.CTkLabel(self.home_body, text=msg, font=self.f_body, text_color=T["dim"]).pack(anchor="w", padx=10,
+                                                                                            pady=20)
+            return
+        for sh in shelves:
+            head = ctk.CTkFrame(self.home_body, fg_color="transparent")
+            head.pack(fill="x", padx=8, pady=(18, 4))
+            ctk.CTkLabel(head, text=sh["title"], font=ctk.CTkFont(family=HEAD, size=21, weight="bold"),
+                         text_color=T["fg"], anchor="w").pack(side="left")
+            if sh.get("sub"):
+                ctk.CTkLabel(head, text="   " + short(sh["sub"], 70), font=self.f_small, text_color=T["faint"],
+                             anchor="w").pack(side="left", pady=(6, 0))
+            row = ctk.CTkFrame(self.home_body, fg_color="transparent")
+            row.pack(fill="x")
+            for j, it in enumerate(sh["items"][:n]):
+                self._home_card(row, it, sh["items"]).grid(row=0, column=j, padx=(0, 6), sticky="n")
+        ctk.CTkFrame(self.home_body, fg_color="transparent", height=30).pack()
+
+    def _home_card(self, master, it, group):
+        f = ctk.CTkFrame(master, fg_color="transparent", corner_radius=16, width=164)
+        cov = ctk.CTkLabel(f, text="", width=144, height=144, cursor="hand2")
+        cov.pack(padx=10, pady=(10, 8))
+        self._set_cover(cov, it.get("thumb"), 144, circle=it.get("kind") == "artist")
+        t = ctk.CTkLabel(f, text=short(it.get("title"), 19), font=self.f_bold, text_color=T["fg"], anchor="w",
+                         width=144, height=18, cursor="hand2")
+        t.pack(padx=10, anchor="w")
+        sub = it.get("artist") or it.get("kind", "").title()
+        if it.get("kind") in ("playlist", "album") and sub and it["kind"].title() not in sub:
+            sub = f"{it['kind'].title()} · {sub}"
+        s_ = ctk.CTkLabel(f, text=short(sub, 24), font=self.f_small, text_color=T["dim"], anchor="w", width=144,
+                          height=16, cursor="hand2")
+        s_.pack(padx=10, pady=(0, 10), anchor="w")
+        hov = mix(T["bg"], T["fg"], .06)
+        for w in (f, cov, t, s_):
+            w.bind("<Enter>", lambda e: f.configure(fg_color=hov))
+            w.bind("<Leave>", lambda e: f.configure(fg_color="transparent"))
+            w.bind("<Button-1>", lambda e: self.home_activate(it, group))
+            w.bind("<Button-3>", lambda e: self.popup_menu(self._item_menu(0, it), e.x_root, e.y_root))
+        return f
+
+    def home_activate(self, it, group):
+        if it["kind"] == "song":
+            songs = [dict(x) for x in group if x.get("kind") == "song"]
+            self.queue = songs
+            self.play_index(next((i for i, x in enumerate(songs) if x["id"] == it["id"]), 0))
+        elif it["kind"] == "artist":
+            self.open_artist(it)
+        else:
+            self.open_collection(it)
+
+    def open_artist(self, it):
+        self.toast("Loading " + short(it.get("title"), 40) + "…")
+
+        def work():
+            a = self.yt().get_artist(it["id"])
+            bid = ((a.get("songs") or {}).get("browseId") or "")
+            return bid[2:] if bid.startswith("VL") else bid
+
+        def done(pid):
+            if pid:
+                self.open_collection({"kind": "playlist", "id": pid, "title": it.get("title") or "Artist",
+                                      "artist": "Top songs", "thumb": it.get("thumb")})
+            else:
+                self.show("search")
+                self.search_entry.delete(0, "end")
+                self.search_entry.insert(0, it.get("title") or "")
+                self.search_kind.set("Songs")
+                self.do_search()
+
+        self.task(work, done)
+
+    def open_mood(self, title, params):
+        if self.home_mood and self.home_mood.get("title") == title:
+            self.home_mood = None
+            self.render_home()
+            return
+        self.toast(f"Loading {title}…", 1500)
+
+        def work():
+            return [x for x in (item_from_home(r) for r in self.yt().get_mood_playlists(params)) if x]
+
+        def done(items):
+            self.home_mood = {"title": title, "sub": "Playlists for this mood", "items": items}
+            self.render_home()
+
+        self.task(work, done)
+
     def _page_now(self, f):
         self.np = NowPlaying(f, self)
         self.np.c.pack(fill="both", expand=True)
@@ -1878,13 +2561,13 @@ class App:
         grid = ctk.CTkFrame(ap, fg_color="transparent")
         grid.pack(fill="x", padx=16, pady=(0, 16))
         for i, (name, th) in enumerate(THEMES.items()):
-            grid.grid_columnconfigure(i % 5, weight=1, uniform="t")
+            grid.grid_columnconfigure(i % 6, weight=1, uniform="t")
             cur = name == self.s["theme"]
             tile = ctk.CTkFrame(grid, fg_color=th["card"], corner_radius=14, border_width=2,
                                 border_color=T["accent"] if cur else mix(T["card"], T["fg"], .08))
-            tile.grid(row=i // 5, column=i % 5, padx=6, pady=6, sticky="ew")
+            tile.grid(row=i // 6, column=i % 6, padx=5, pady=5, sticky="ew")
             sw = self._theme_swatch(th)
-            lbl_img = ctk.CTkLabel(tile, text="", image=ctk.CTkImage(sw, sw, size=(150, 64)))
+            lbl_img = ctk.CTkLabel(tile, text="", image=ctk.CTkImage(sw, sw, size=(116, 50)))
             lbl_img.pack(padx=8, pady=(8, 4))
             lbl = ctk.CTkLabel(tile, text=("✓ " if cur else "") + name, font=self.f_bold, text_color=th["fg"])
             lbl.pack(pady=(0, 8))
@@ -1908,10 +2591,12 @@ class App:
         self.sw_viz = self.switch(ov, "Live spectrum visualizer (uses ~1% CPU)", self._toggle_viz)
         self.sw_ovstart = self.switch(ov, "Open the overlay when YTM Lite starts",
                                       lambda: self._set("overlay_on", bool(self.sw_ovstart.get())))
-        self.sw_np = self.switch(ov, "Start on the Now Playing screen",
-                                 lambda: self._set("start_page", "now" if self.sw_np.get() else "search"))
+        self.sw_np = self.switch(ov, "Start on the Now Playing screen (instead of Home)",
+                                 lambda: self._set("start_page", "now" if self.sw_np.get() else "home"))
+        self.sw_ovlyr = self.switch(ov, "Show the current lyric line in the overlay",
+                                    lambda: (self._set("overlay_lyrics", bool(self.sw_ovlyr.get())), self._update_lyr()))
         for sw, on in ((self.sw_viz, self.s["visualizer"]), (self.sw_ovstart, self.s["overlay_on"]),
-                       (self.sw_np, self.s.get("start_page") == "now")):
+                       (self.sw_ovlyr, self.s["overlay_lyrics"]), (self.sw_np, self.s.get("start_page") == "now")):
             if on:
                 sw.select()
             sw.pack(anchor="w", padx=22, pady=4)
@@ -2019,6 +2704,8 @@ class App:
         self.now_artist = ctk.CTkLabel(tx, text="Pick a song to start", font=self.f_small, text_color=T["dim"],
                                        anchor="w", height=18)
         self.now_artist.pack(anchor="w")
+        self.btn_like = self.icon_btn(left, "heart", self.toggle_like, size=16, box=32)
+        self.btn_like.pack(side="left")
 
         mid = ctk.CTkFrame(p, fg_color="transparent")
         mid.grid(row=0, column=1, sticky="ew")
@@ -2045,6 +2732,9 @@ class App:
 
         right = ctk.CTkFrame(p, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=18)
+        self.btn_lyr = self.icon_btn(right, "lyrics", lambda: self.show("lyrics" if self.page != "lyrics" else "now"),
+                                     size=18)
+        self.btn_lyr.pack(side="left")
         self.icon_btn(right, "eq", lambda: self.show("eq"), size=18).pack(side="left")
         self.icon_btn(right, "queue", lambda: self.show("queue"), size=18).pack(side="left")
         self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=18)
@@ -2121,6 +2811,8 @@ class App:
             except tk.TclError:
                 pass
         self.ic.clear()
+        self._list_ph.clear()
+        self._lyr_on = False
         self.page = None
         self._styles()
         self._set_window_icon()
@@ -2171,7 +2863,9 @@ class App:
         self.task(work, done, fail=lambda m: self.search_list.message(f"Search failed: {m}"))
 
     def _activate_item(self, i, item):
-        if item["kind"] == "song":
+        if item["kind"] == "artist":
+            self.open_artist(item)
+        elif item["kind"] == "song":
             self.play_now(item)
         else:
             self.open_collection(item)
@@ -2183,6 +2877,8 @@ class App:
             return [("Play", lambda: self.play_now(item)), ("Play next", lambda: self.enqueue(item, nxt=True)),
                     ("Add to queue", lambda: self.enqueue(item)), ("-", None), save,
                     ("Copy link", lambda: self.copy_link(item))]
+        if item["kind"] == "artist":
+            return [("Open", lambda: self.open_artist(item)), ("Copy link", lambda: self.copy_link(item))]
         return [("Open", lambda: self.open_collection(item)),
                 ("Play", lambda: self.play_item_collection(item)),
                 ("Shuffle play", lambda: self.play_item_collection(item, shuffle=True)), ("-", None), save,
@@ -2685,6 +3381,12 @@ class App:
         t = self.queue[i]
         self._start_track(t["id"])
         self.pos, self.dur = 0, 0
+        self._pos_at = (0.0, time.time())
+        h = [x for x in self.s["history"] if x.get("id") != t["id"]]
+        h.insert(0, {k: t.get(k) for k in ("kind", "id", "title", "artist", "album", "dur", "thumb")})
+        h[0]["kind"] = "song"
+        self.s["history"] = h[:60]
+        self.save_settings()
         self.seek.set(0)
         self._refresh_now()
         if self.page == "queue":
@@ -2695,8 +3397,8 @@ class App:
 
     def _refresh_now(self):
         t = self.current()
-        self.now_title.configure(text=short(t["title"], 34) if t else "Nothing playing")
-        self.now_artist.configure(text=short(t.get("artist") or " ", 44) if t else "Pick a song to start")
+        self.now_title.configure(text=short(t["title"], 24) if t else "Nothing playing")
+        self.now_artist.configure(text=short(t.get("artist") or " ", 32) if t else "Pick a song to start")
         self.t_pos.configure(text="0:00" if t else "0:00")
         self.t_dur.configure(text=(t.get("dur") or "0:00") if t else "0:00")
         self.root.title(f"{t['title']} · {APP}" if t else APP)
@@ -2706,9 +3408,100 @@ class App:
             except Exception:
                 pass
         self._set_cover(self.cover, t.get("thumb") if t else None, 60)
+        self._sync_like()
         if self.overlay:
             self.overlay.refresh()
         self._load_np_cover(t)
+        self._load_lyrics(t)
+
+    def _sync_like(self):
+        t = self.current()
+        on = bool(t and self.is_saved(dict(t, kind="song")))
+        try:
+            self.btn_like.configure(image=self.icon("heart", T["accent"] if on else T["faint"], 16))
+        except tk.TclError:
+            pass
+
+    def toggle_like(self):
+        t = self.current()
+        if not t:
+            return
+        it = dict(t, kind="song")
+        if self.is_saved(it):
+            self.unsave_item(it)
+        else:
+            self.save_item(it)
+        self._sync_like()
+
+    # ------------------------------------------------ lyrics
+    def _load_lyrics(self, t):
+        vid = t["id"] if t else None
+        self.lyrics_vid = vid
+        if not t:
+            self.lyr.set("empty")
+            return
+        if vid in self.lyrics_cache:
+            d = self.lyrics_cache[vid]
+            self.lyr.set("ok" if d else "none", d)
+            self._update_lyr()
+            return
+        self.lyr.set("loading")
+
+        def done(d):
+            self.lyrics_cache[vid] = d
+            while len(self.lyrics_cache) > 40:
+                self.lyrics_cache.pop(next(iter(self.lyrics_cache)))
+            if self.lyrics_vid == vid:
+                self.lyr.set("ok" if d else "none", d)
+                self._update_lyr()
+
+        def fail(m):
+            if self.lyrics_vid == vid:
+                self.lyr.set("none")
+
+        self.task(lambda: fetch_lyrics(self.yt(), t), done, fail)
+
+    def est_pos(self):
+        if self.demo_pos is not None:
+            return self.demo_pos[0] + time.time() - self.demo_pos[1]
+        p, t0 = self._pos_at
+        return p + (time.time() - t0 if self.playing else 0.0)
+
+    def seek_to(self, sec):
+        self.engine.send("seek", float(sec))
+        self._pos_at = (float(sec), time.time())
+        self.seek_hold = time.time() + 0.6
+        if self.demo_pos is not None:
+            self.demo_pos = (float(sec), time.time())
+
+    def _lyr_visible(self):
+        win_ok = self.root.state() not in ("withdrawn", "iconic")
+        synced = self.lyr._synced()
+        return (win_ok and (self.page == "lyrics" or (self.page == "now" and synced))) or \
+            (self.overlay is not None and self.s["overlay_lyrics"] and synced)
+
+    def _update_lyr(self):
+        if not self._lyr_on and self._lyr_visible():
+            self._lyr_on = True
+            self._lyr_tick()
+
+    def _lyr_tick(self):
+        try:
+            if not self._lyr_visible():
+                self._lyr_on = False
+                if self.overlay:
+                    self.overlay.set_line(None)
+                return
+            line = self.lyr.current_line()
+            if self.page == "lyrics":
+                self.lyr.tick()
+            elif self.page == "now":
+                self.np.set_line(line)
+            if self.overlay:
+                self.overlay.set_line(line if self.s["overlay_lyrics"] else None)
+        except tk.TclError:
+            pass
+        self.root.after(50, self._lyr_tick)
 
     def _load_np_cover(self, t):
         url = hires(t.get("thumb")) if t else None
@@ -2728,6 +3521,8 @@ class App:
         def done(im):
             if self._np_cover == url:
                 self.np.set_cover(im)
+                self.cover_col = cover_colour(im)
+                self.lyr.set_colour(self.cover_col)
 
         self.task(work, done, fail=lambda m: self.np.layout() if self._np_cover == url else None)
 
@@ -2884,7 +3679,7 @@ class App:
         self.btn_mute.configure(image=self.icon("mute" if self.muted else "volume",
                                                 T["accent"] if self.muted else T["dim"], 18))
 
-    def _set_cover(self, label, url, size):
+    def _set_cover(self, label, url, size, circle=False):
         label._want = url
         ph = placeholder_cover(size * 2)
         try:
@@ -2893,7 +3688,7 @@ class App:
             return
         if not url:
             return
-        key = (url, size)
+        key = (url, size, circle)
         if key in self._img_cache:
             im = self._img_cache[key]
             label.configure(image=ctk.CTkImage(im, im, size=(size, size)))
@@ -2906,7 +3701,7 @@ class App:
             w, h = im.size
             s = min(w, h)
             im = im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
-            return rounded(im.resize((size * 2, size * 2), Image.LANCZOS), size // 4)
+            return rounded(im.resize((size * 2, size * 2), Image.LANCZOS), size if circle else size // 4)
 
         def done(im):
             if len(self._img_cache) > 80:
@@ -2941,6 +3736,7 @@ class App:
             pass
         self.save_settings()
         self._update_anim()
+        self._update_lyr()
 
     def set_overlay_alpha(self, a):
         self.s["overlay_alpha"] = max(0.4, min(1.0, a))
@@ -2982,6 +3778,7 @@ class App:
         self.root.after(150, lambda: self.root.attributes("-topmost", False))
         self.root.focus_force()
         self._update_anim()
+        self._update_lyr()
 
     def on_close(self):
         if self.tray and self.s["close_to_tray"]:
@@ -3056,6 +3853,8 @@ class App:
 
     def _status(self, s):
         self.pos = s["pos"] or 0
+        if s["pos"] is not None and time.time() > self.seek_hold:
+            self._pos_at = (self.pos, time.time())
         dur = s["dur"] or 0
         if dur and dur != self.dur:
             self.dur = dur
@@ -3075,7 +3874,8 @@ class App:
 DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_preset": "Flat", "saved": [],
             "eq_bass": 0.0, "eq_treble": 0.0, "eq_preamp": 0.0, "eq_width": 1.0, "eq_leveler": False,
             "eq_crossfeed": False, "eq_custom": {}, "theme": "Neon", "visualizer": True,
-            "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "search",
+            "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "home",
+            "overlay_lyrics": True, "history": [],
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -3107,6 +3907,9 @@ def load_settings():
     if not isinstance(s.get("eq_custom"), dict):
         s["eq_custom"] = {}
     s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
+    s["history"] = [x for x in s.get("history") or [] if isinstance(x, dict) and x.get("id")][:60]
+    if s.get("start_page") not in ("home", "now"):
+        s["start_page"] = "home"
     if s.get("repeat") not in ("off", "all", "one"):
         s["repeat"] = "off"
     if s.get("theme") not in THEMES:
@@ -3304,6 +4107,21 @@ def selftest():
         log("playlist search: FAIL\n" + traceback.format_exc())
     if mpv:
         mpv.quit()
+    try:
+        yt = YTMusic()
+        home = yt.get_home(limit=6)
+        log(f"home: {len(home)} shelves, {sum(len([x for x in (item_from_home(r) for r in sh.get('contents') or []) if x]) for sh in home)} items")
+        moods = yt.get_mood_categories()
+        log(f"moods: {sum(len(v) for v in moods.values())}")
+        t = track_from(yt.search("daft punk instant crush", filter="songs", limit=3)[0])
+        ly = fetch_lyrics(yt, t)
+        log(f"lyrics for {t['title']} / {t['artist']} / {t['dur']}: "
+            f"{('synced' if ly['synced'] else 'plain') if ly else 'NONE'}, {len(ly['lines']) if ly else 0} lines, "
+            f"{ly['source'] if ly else ''}; first: {ly['lines'][:3] if ly else None}")
+        lr = lrclib_lyrics({"title": "Get Lucky (feat. Pharrell Williams)", "artist": "Daft Punk", "dur": "6:10"})
+        log(f"lrclib: {('synced' if lr['synced'] else 'plain') if lr else 'NONE'}, {len(lr['lines']) if lr else 0} lines")
+    except Exception:
+        log("home/lyrics: FAIL\n" + traceback.format_exc())
     log(f"selftest: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
@@ -3342,25 +4160,30 @@ def screenshot_tour(outdir):
         if app.coll and app.coll["tracks"]:
             app.queue = [dict(t) for t in app.coll["tracks"]]
             app.index = 0
+            app.s["history"] = [dict(t, kind="song") for t in app.queue[:12]]
             app._refresh_now()
             app.playing = True
             app._set_play_icon("pause")
+            app.demo_pos = (62.0, time.time())
 
     def ov_shot(name):
         if app.overlay:
             shot(name, app.overlay.win)
 
     steps = [
-        (1500, lambda: shot("now-empty")),
+        (9000, lambda: shot("home")),
         (100, lambda: (app.show("search"), app.search_entry.insert(0, "daft punk"), app.do_search())),
-        (6000, lambda: shot("search")),
+        (8000, lambda: shot("search")),
         (100, lambda: (app.search_kind.set("Playlists"), app.do_search())),
         (6000, first_playlist),
         (7000, lambda: shot("playlist")),
         (100, fake_playing),
         (100, lambda: app._update_anim()),
         (100, lambda: app.show("now")),
-        (5000, lambda: shot("now-playing")),
+        (6000, lambda: shot("now-playing")),
+        (100, lambda: app.show("lyrics")),
+        (2500, lambda: shot("lyrics")),
+        (3000, lambda: shot("lyrics-later")),
         (100, lambda: (app.show("eq"), app.apply_preset("Bass Boost+"))),
         (2000, lambda: shot("equalizer")),
         (100, lambda: app.show("settings")),
@@ -3371,6 +4194,12 @@ def screenshot_tour(outdir):
         (100, lambda: app.show("now")),
         (4000, lambda: shot("theme-synthwave")),
         (100, lambda: ov_shot("overlay-synthwave")),
+        (100, lambda: (app.apply_theme("Cyberpunk"), app.load_home(force=True))),
+        (100, lambda: app.show("home")),
+        (12000, lambda: shot("theme-cyberpunk-home")),
+        (100, lambda: app.apply_theme("Sakura")),
+        (100, lambda: app.show("lyrics")),
+        (3000, lambda: shot("theme-sakura-lyrics")),
         (100, lambda: app.apply_theme("Frost")),
         (100, lambda: app.show("eq")),
         (2500, lambda: shot("theme-frost")),
