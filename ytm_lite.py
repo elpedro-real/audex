@@ -2585,7 +2585,7 @@ class App:
             lbl = ctk.CTkLabel(tile, text=("✓ " if cur else "") + name, font=self.f_bold, text_color=th["fg"])
             lbl.pack(pady=(0, 8))
             for wd in (tile, lbl_img, lbl):
-                wd.bind("<Button-1>", lambda e, n=name: self.apply_theme(n))
+                wd.bind("<Button-1>", lambda e=None, n=name: self.after_idle_theme(n))
                 wd.configure(cursor="hand2")
 
         # overlay & visuals
@@ -2799,6 +2799,10 @@ class App:
         self.search_entry.select_range(0, "end")
 
     # ------------------------------------------------ themes
+    def after_idle_theme(self, name):
+        # rebuild outside the click handler (the clicked tile gets destroyed by the rebuild)
+        self.root.after(10, lambda: self.apply_theme(name))
+
     def apply_theme(self, name):
         if name not in THEMES:
             return
