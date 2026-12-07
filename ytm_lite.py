@@ -1342,6 +1342,80 @@ def spectrum_shape(levels, n, mirror=True, taper=.5):
     return out
 
 
+_FONTS = {}
+
+
+def font_obj(font):
+    f = _FONTS.get(font)
+    if f is None:
+        f = _FONTS[font] = tkfont.Font(font=font)
+    return f
+
+
+class WordLine:
+    """A lyric line laid out word by word so the word being sung can light up (karaoke sweep)."""
+
+    def __init__(self, c, text, x, y, font, width, center=False, middle=False, tags=(), fill="#ffffff"):
+        f = font_obj(font)
+        words = text.split() or ["♪"]
+        space = f.measure(" ")
+        lh = f.metrics("linespace")
+        rows, rw = [[]], [0]
+        for w_ in words:
+            ww = f.measure(w_)
+            if rows[-1] and rw[-1] + space + ww > width:
+                rows.append([])
+                rw.append(0)
+            if rows[-1]:
+                rw[-1] += space
+            rows[-1].append((w_, rw[-1]))
+            rw[-1] += ww
+        if middle:
+            y -= len(rows) * lh / 2
+        total = max(1, sum(len(w_) for w_ in words))
+        self.c, self.items, self.last = c, [], {}
+        pos = 0
+        for r, row in enumerate(rows):
+            ox = x - rw[r] / 2 if center else x
+            for w_, off in row:
+                it = c.create_text(ox + off, y + r * lh, text=w_, anchor="nw", font=font, fill=fill, tags=tags)
+                self.items.append((it, pos / total, (pos + len(w_)) / total))
+                self.last[it] = fill
+                pos += len(w_)
+        self.top, self.bottom = y, y + len(rows) * lh
+        self.left = min((x - rw[r] / 2 if center else x) for r in range(len(rows)))
+
+    def paint(self, p, sung, todo):
+        for it, a, b in self.items:
+            if p >= b:
+                col = sung
+            elif p <= a:
+                col = todo
+            else:
+                col = mix(todo, sung, min(1.0, (p - a) / max(1e-6, b - a) * 1.4))
+            if self.last.get(it) != col:
+                self.last[it] = col
+                self.c.itemconfigure(it, fill=col)
+
+    def fill(self, col):
+        for it, _, _ in self.items:
+            if self.last.get(it) != col:
+                self.last[it] = col
+                self.c.itemconfigure(it, fill=col)
+
+
+def line_progress(lines, i, pos):
+    """0..1: how far through line i's words the singer is (lines only carry start times, so estimate)."""
+    if i < 0 or i >= len(lines) or lines[i][0] is None:
+        return 0.0
+    st = lines[i][0]
+    nxt = next((lines[k][0] for k in range(i + 1, len(lines)) if lines[k][0] is not None), None)
+    n = max(1, len(lines[i][1].strip()))
+    gap = (nxt - st) if nxt else n * 0.12 + 1.0
+    sing = gap * 0.86 if gap <= n * 0.2 + 1.6 else n * 0.11 + 0.8  # long gap = instrumental after the line
+    return max(0.0, min(1.0, (pos - st) / max(0.5, sing)))
+
+
 class Bars:
     """Rounded-cap bars mirrored around a centre line (with a softer reflection below)."""
 
@@ -1850,6 +1924,7 @@ class LyricsView:
         self.ys = []
         self.manual_until = 0.0
         self.colour = None
+        self.words, self.fades = [], {}
         self._img = None
         self._job = None
         on_resize(self.c, self._schedule)
@@ -1933,13 +2008,14 @@ class LyricsView:
         font = (HEAD, -int(30 * sc), "bold")
         y = h * 0.36 if self._synced() else int(90 * sc)
         gap = int(22 * sc)
+        self.words = []
+        self.fades = {}
         for i, (ts, text) in enumerate(self.data["lines"]):
-            text = text.strip() or "♪"
-            tid = c.create_text(pad, y, text=text, anchor="nw", fill=fut_c if self._synced() else cur_c, font=font,
-                                width=min(w - 2 * pad, int(980 * sc)), tags=("line", "l", f"i{i}"))
-            bb = c.bbox(tid)
-            self.ys.append((y, bb[3] if bb else y + 36 * sc))
-            y = (bb[3] if bb else y + 36 * sc) + gap
+            wl = WordLine(c, text.strip() or "♪", pad, y, font, min(w - 2 * pad, int(980 * sc)),
+                          tags=("line", "l", f"i{i}"), fill=fut_c if self._synced() else cur_c)
+            self.words.append(wl)
+            self.ys.append((y, wl.bottom))
+            y = wl.bottom + gap
         src = self.data.get("source") or ""
         if src:
             c.create_text(pad, y + gap, text=src, anchor="nw", fill=past_c, font=(FONT, -int(12 * sc)), tags=("l",))
@@ -1985,12 +2061,30 @@ class LyricsView:
         h = max(200, self.c.winfo_height())
         if not self._synced():
             return
-        i = self._line_at(self.app.lyr_pos())
+        pos = self.app.lyr_pos()
+        i = self._line_at(pos)
+        cur_c, past_c, fut_c = self.cols
+        todo = mix(fut_c, cur_c, .42)
+        now = time.time()
         if i != self.cur or force:
-            cur_c, past_c, fut_c = self.cols
-            for k in range(len(self.ys)):
-                self.c.itemconfigure(f"i{k}", fill=cur_c if k == i else (past_c if k < i else fut_c))
+            for k, wl in enumerate(self.words):
+                if k == i:
+                    continue
+                target = past_c if k < i else fut_c
+                if not force and k == self.cur:
+                    self.fades[k] = (cur_c, target, now)  # the line that just ended fades out
+                else:
+                    self.fades.pop(k, None)
+                    wl.fill(target)
+            self.fades.pop(i, None)
             self.cur = i
+        for k, (a, b, t0) in list(self.fades.items()):
+            f = min(1.0, (now - t0) / 0.45)
+            self.words[k].fill(mix(a, b, f * f * (3 - 2 * f)))
+            if f >= 1:
+                del self.fades[k]
+        if 0 <= i < len(self.words):
+            self.words[i].paint(line_progress(self.data["lines"], i, pos), cur_c, todo)
         if time.time() < self.manual_until:
             return
         k = max(0, i)
@@ -1999,7 +2093,7 @@ class LyricsView:
         target = max(0.0, target)
         d = target - self.offset
         if abs(d) > 0.5:
-            step = d * (1 if force else 0.16)
+            step = d * (1 if force else 0.2)
             self.c.move("l", 0, -step)
             self.offset += step
 
@@ -2022,6 +2116,13 @@ class LyricsView:
                 if ts is not None:
                     self.app.seek_to(max(0.0, ts - 0.05))
                     self.manual_until = 0
+
+    def progress(self):
+        if self.state != "ok" or not self._synced():
+            return -1, 0.0
+        pos = self.app.lyr_pos()
+        i = self._line_at(pos)
+        return i, line_progress(self.data["lines"], i, pos)
 
     def lines_around(self):
         if self.state != "ok" or not self._synced():
@@ -2123,6 +2224,7 @@ class ChillMode:
         c.delete("all")
         self.ids = {}
         self._line = None
+        self._wl = None
         base = self.colour or T["accent"]
         # backdrop: the cover blown up and blurred into a soft colour field
         if self.cover is not None:
@@ -2191,6 +2293,8 @@ class ChillMode:
                                              text="", font=(HEAD, -int(h * 0.018)), tags=("drift",))
             self.ids["line"] = c.create_text(tx + dx, py + h * 0.07 + dy, anchor="nw", fill=mix(base, "#ffffff", .7),
                                              width=tw, text="", font=(HEAD, -int(h * 0.032), "bold"), tags=("drift",))
+            self._wspec = ("line", (HEAD, -int(h * 0.032), "bold"), tw, False)
+            self._wcols = ("#ffffff", mix(base, "#ffffff", .42))
             self.ids["next"] = c.create_text(tx + dx, py + h * 0.13 + dy, anchor="nw", fill="#9a9aa6",
                                              width=tw, text="", font=(HEAD, -int(h * 0.024), "bold"), tags=("drift",))
         else:
@@ -2200,6 +2304,8 @@ class ChillMode:
                                            text="", font=(HEAD, -int(h * 0.04), "bold"), tags=("drift",))
             self.ids["l1"] = c.create_text(w / 2 + dx, cy + dy, fill="#ffffff", width=fw, justify="center",
                                            text="", font=(HEAD, -int(h * 0.07), "bold"), tags=("drift",))
+            self._wspec = ("l1", (HEAD, -int(h * 0.07), "bold"), fw, True)
+            self._wcols = ("#ffffff", "#6e6e7a")
             self.ids["l2"] = c.create_text(w / 2 + dx, cy + h * 0.15 + dy, fill="#9a9aa6", width=fw,
                                            justify="center", text="", font=(HEAD, -int(h * 0.04), "bold"),
                                            tags=("drift",))
@@ -2286,22 +2392,35 @@ class ChillMode:
         if around == self._line:
             return
         self._line = around
+        c = self.c
+        c.delete("cw")
+        self._wl = None
+        spec = getattr(self, "_wspec", None)
         if self.mode == "cover":
-            if "line" in self.ids:
-                self.c.itemconfigure(self.ids["line"], text=around[1] if around and around[1] else "")
-                self.c.itemconfigure(self.ids["next"], text=around[2] if around else "")
-                bb = self.c.bbox(self.ids["line"])
-                if bb:
-                    x0, y0 = self.c.coords(self.ids["next"])
-                    self.c.coords(self.ids["next"], bb[0], bb[3] + 6)
-        elif "l1" in self.ids:
+            if "line" in self.ids and spec:
+                c.itemconfigure(self.ids["next"], text=around[2] if around else "")
+                if around and around[1]:
+                    x, y = c.coords(self.ids["line"])
+                    self._wl = WordLine(c, around[1], x, y, spec[1], spec[2], tags=("drift", "cw"),
+                                        fill=self._wcols[1])
+                    c.coords(self.ids["next"], x, self._wl.bottom + 6)
+        elif "l1" in self.ids and spec:
             if around:
-                for k in range(3):
-                    self.c.itemconfigure(self.ids[f"l{k}"], text=around[k])
+                c.itemconfigure(self.ids["l0"], text=around[0])
+                c.itemconfigure(self.ids["l2"], text=around[2])
+                x, y = c.coords(self.ids["l1"])
+                self._wl = WordLine(c, around[1] or "♪", x, y, spec[1], spec[2], center=True, middle=True,
+                                    tags=("drift", "cw"), fill=self._wcols[1])
+                c.itemconfigure(self.ids["l1"], text="")
             else:
-                self.c.itemconfigure(self.ids["l1"], text="♪" if self.app.lyr.state != "none" else "No synced lyrics")
-                self.c.itemconfigure(self.ids["l0"], text="")
-                self.c.itemconfigure(self.ids["l2"], text="")
+                c.itemconfigure(self.ids["l1"], text="♪" if self.app.lyr.state != "none" else "No synced lyrics")
+                c.itemconfigure(self.ids["l0"], text="")
+                c.itemconfigure(self.ids["l2"], text="")
+
+    def paint_words(self, p):
+        wl = getattr(self, "_wl", None)
+        if wl:
+            wl.paint(p, *self._wcols)
 
     def set_playing(self, playing):
         if "b_play" in self._imgs:
@@ -4667,6 +4786,10 @@ class App:
         h[0]["kind"] = "song"
         self.s["history"] = h[:60]
         self.save_settings()
+        meta = _secs(t.get("dur"))
+        if meta:
+            self.dur = meta
+            self.seek.configure(to=meta)
         self.seek.set(0)
         self._refresh_now()
         if self.page == "queue":
@@ -4812,9 +4935,10 @@ class App:
                 self.overlay.set_lines(around if self.s["overlay_lyrics"] else None)
             if self.chill:
                 self.chill.set_lyrics(around)
+                self.chill.paint_words(self.lyr.progress()[1])
         except tk.TclError:
             pass
-        self.root.after(50, self._lyr_tick)
+        self.root.after(40, self._lyr_tick)
 
     def _load_np_cover(self, t):
         url = hires(t.get("thumb")) if t else None
@@ -5298,13 +5422,18 @@ class App:
             self._pos_at = (self.pos, time.time())
         self._clock_runs = s["pos"] is not None and not (s["paused"] or s["idle"] or s.get("buffering"))
         dur = s["dur"] or 0
+        meta = _secs((self.current() or {}).get("dur"))
+        if meta and (not dur or abs(dur - meta) > max(6.0, meta * 0.06)):
+            dur = meta  # mpv can report a wrong length for a stream before it has read enough of it
         if dur and dur != self.dur:
             self.dur = dur
-            self.seek.configure(to=max(dur, 1))
             self.t_dur.configure(text=fmt_time(dur))
         if time.time() > self.seek_hold:
             if self.dur:
+                self.seek.configure(to=max(self.dur, 1))
                 self.seek.set(min(self.pos, self.dur))
+            else:
+                self.seek.set(0)
             self.t_pos.configure(text=fmt_time(self.pos))
         self.playing = not (s["paused"] or s["idle"])
         self.idle = s["idle"]
