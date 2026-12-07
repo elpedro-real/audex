@@ -1993,11 +1993,12 @@ class LyricsView:
         fade.putalpha(alpha.resize((w, band)))
         self._hdr = ImageTk.PhotoImage(fade)
         c.create_image(0, 0, image=self._hdr, anchor="nw", tags=("hdr",))
-        c.create_text(pad, int(28 * sc), anchor="nw", fill=past_c, font=(HEAD, -int(13 * sc), "bold"), tags=("hdr",),
+        c.create_text(pad, int(28 * sc), anchor="nw", fill=past_c, font=(HEAD, -int(13 * sc), "bold"), tags=("hdr", "hdrt"),
                       text=("LYRICS  ·  " + short(f"{t['title']} — {t.get('artist', '')}", 70).upper()) if t else "LYRICS")
         self.ys = []
         self.offset = 0.0
         self._hdr_w, self._hdr_pad = w, pad
+        self._hdr_full = None
         self.draw_sync()
         if self.state != "ok" or not self.data or not self.data.get("lines"):
             msg = {"empty": "Lyrics show up here when a song is playing.",
@@ -2043,6 +2044,17 @@ class LyricsView:
                                 tags=("sync", "hdr", tag))
             bb = c.bbox(tid)
             x = bb[0] - int(16 * sc)
+        # keep the song title in the header clear of the buttons
+        for it in c.find_withtag("hdrt"):
+            full = getattr(self, "_hdr_full", None) or c.itemcget(it, "text")
+            self._hdr_full = full
+            font = (HEAD, -int(13 * sc), "bold")
+            room = x - self._hdr_pad - 10 * sc
+            f = font_obj(font)
+            txt = full
+            while txt and f.measure(txt) > room:
+                txt = txt[:-2]
+            c.itemconfigure(it, text=txt if txt == full else txt.rstrip() + "…")
         c.tag_raise("sync")
 
     def _line_at(self, pos):
