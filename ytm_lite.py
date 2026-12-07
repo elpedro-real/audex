@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import webbrowser
 import tkinter as tk
 from tkinter import ttk
 
@@ -393,6 +394,10 @@ def app_icon(size=256, c1="#00e5ff", c2="#a855ff"):
         d.rounded_rectangle([x - S * .045, S * (.5 - h / 2), x + S * .045, S * (.5 + h / 2)], radius=S * .045,
                             fill="white")
     return im.resize((size, size), Image.LANCZOS)
+
+
+GITHUB_URL = "https://github.com/elpedro-real/ytm-lite"
+DISCORD = "pedrosalt"
 
 
 def placeholder_cover(px):
@@ -1022,7 +1027,7 @@ def clean_title(title):
 
 def lrclib_lyrics(track):
     """Free lyrics database with time-synced lyrics (lrclib.net)."""
-    hdr = {"User-Agent": "YTM Lite (https://github.com/elpedro-real/ytm-lite)"}
+    hdr = {"User-Agent": f"YTM Lite ({GITHUB_URL})"}
     title = clean_title(track.get("title"))
     artist = re.split(r",| & | x | feat\.? | ft\.? ", track.get("artist") or "", flags=re.I)[0].strip()
     if " - " in title and not artist:
@@ -1115,6 +1120,71 @@ def link_for(item):
 
 
 # ---------------------------------------------------------------- list widget
+def on_resize(widget, fn):
+    """Bind fn to real size changes only. Minimising/restoring, hiding to the tray and showing again fire
+    <Configure> with the same size; redrawing big blurred backgrounds for those is what made restores lag."""
+    st = {}
+
+    def h(e):
+        sz = (e.width, e.height)
+        if e.width < 20 or e.height < 20 or st.get("sz") == sz:
+            return
+        st["sz"] = sz
+        fn()
+    widget.bind("<Configure>", h)
+
+
+class SmoothScroll(ctk.CTkScrollableFrame):
+    """Scrollable frame that merges wheel ticks and eases them over a few frames. The stock one repaints
+    every child for every wheel event, which smears and stutters on fast scrolls."""
+
+    def __init__(self, *a, **k):
+        self._acc = 0.0
+        self._sjob = None
+        super().__init__(*a, **k)
+
+    def _set_scroll_increments(self):
+        self._parent_canvas.configure(xscrollincrement=1, yscrollincrement=1)
+
+    def _mouse_wheel_all(self, event):
+        if self._shift_pressed or not self._check_if_valid_scroll(event.widget):
+            return
+        try:
+            if self._parent_canvas.yview() == (0.0, 1.0):
+                return
+        except tk.TclError:
+            return
+        num = getattr(event, "num", None)
+        if num in (4, 5):
+            d = -120.0 if num == 4 else 120.0
+        elif sys.platform == "darwin":
+            d = -event.delta * 10.0
+        else:
+            d = -event.delta / 120.0 * 120.0
+        if d and (d > 0) != (self._acc > 0):
+            self._acc = 0.0
+        self._acc = max(-2400.0, min(2400.0, self._acc + d))
+        if not self._sjob:
+            self._step()
+
+    def _step(self):
+        self._sjob = None
+        n = int(round(self._acc * 0.28)) or (1 if self._acc > 0 else -1 if self._acc < 0 else 0)
+        if abs(self._acc) < 1 or not n:
+            self._acc = 0.0
+            return
+        try:
+            top, bot = self._parent_canvas.yview()
+            if (n < 0 and top <= 0) or (n > 0 and bot >= 1):
+                self._acc = 0.0
+                return
+            self._parent_canvas.yview_scroll(n, "units")
+        except tk.TclError:
+            return
+        self._acc -= n
+        self._sjob = self.after(15, self._step)
+
+
 class Thumbs:
     """Small cover images for lists: downloaded by 4 background workers, cached, turned into Tk images."""
 
@@ -1269,7 +1339,7 @@ class EqCurve:
         self.drag = None
         self.hot = None
         self.spec_items = []
-        self.c.bind("<Configure>", lambda e: self.redraw())
+        on_resize(self.c, self.redraw)
         self.c.bind("<ButtonPress-1>", self._press)
         self.c.bind("<B1-Motion>", self._motion)
         self.c.bind("<ButtonRelease-1>", self._release)
@@ -1424,7 +1494,7 @@ class NowPlaying:
         self._bg_job = None
         self._imgs = {}
         self.bars = []
-        self.c.bind("<Configure>", lambda e: self._schedule_layout())
+        on_resize(self.c, self._schedule_layout)
         self.c.tag_bind("upnext", "<Button-1>", self._click_next)
         self.c.tag_bind("lyrbtn", "<Button-1>", lambda e: app.show("lyrics"))
         self.c.tag_bind("lyrbtn", "<Enter>", lambda e: self.c.configure(cursor="hand2"))
@@ -1598,7 +1668,7 @@ class LyricsView:
         self.colour = None
         self._img = None
         self._job = None
-        self.c.bind("<Configure>", lambda e: self._schedule())
+        on_resize(self.c, self._schedule)
         self.c.bind("<MouseWheel>", lambda e: self._wheel(1 if e.delta > 0 else -1))
         self.c.bind("<Button-4>", lambda e: self._wheel(1))
         self.c.bind("<Button-5>", lambda e: self._wheel(-1))
@@ -1794,7 +1864,7 @@ class ChillMode:
         self._jobs = []
         self.ids = {}
         self.prog = None
-        self.c.bind("<Configure>", lambda e: self._later_layout())
+        on_resize(self.c, self._later_layout)
         for seq in ("<Escape>", "<F11>", "<Double-Button-1>"):
             w.bind(seq, lambda e: app.toggle_chill())
         w.bind("<space>", lambda e: app.toggle())
@@ -2780,7 +2850,7 @@ class App:
         self.lyr.c.pack(fill="both", expand=True)
 
     def _page_home(self, outer):
-        f = self.home_scroll = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+        f = self.home_scroll = SmoothScroll(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
                                                       scrollbar_button_hover_color=T["hover"])
         f.pack(fill="both", expand=True)
         top = ctk.CTkFrame(f, fg_color="transparent")
@@ -2799,7 +2869,7 @@ class App:
         self.hero_img = None
         self.hero_col = None
         self._hero_imgs = {}
-        self.hero.bind("<Configure>", lambda e: self.later("hero", 60, self._draw_hero))
+        on_resize(self.hero, lambda: self.later("hero", 60, self._draw_hero))
         for tag, fn in (("h_play", lambda: self.hero_item and self.home_activate(self.hero_item, self._hero_group)),
                         ("h_radio", lambda: self.hero_item and self.start_radio(self.hero_item)),
                         ("h_chill", lambda: (self.hero_item and self.home_activate(self.hero_item, self._hero_group),
@@ -2810,7 +2880,7 @@ class App:
         self._hero_group = []
         self.home_body = ctk.CTkFrame(f, fg_color="transparent", height=1)
         self.home_body.pack(fill="both", expand=True)
-        outer.bind("<Configure>", lambda e: self.later("home-resize", 250, self._home_resized))
+        on_resize(outer, lambda: self.later("home-resize", 250, self._home_resized))
 
     def _set_hero(self, it, group, label):
         self._hero_group = group
@@ -3090,26 +3160,75 @@ class App:
         return f
 
     def _home_card(self, master, it, group):
-        f = ctk.CTkFrame(master, fg_color="transparent", corner_radius=16, width=164)
-        cov = ctk.CTkLabel(f, text="", width=144, height=144, cursor="hand2")
-        cov.pack(padx=10, pady=(10, 8))
-        self._set_cover(cov, it.get("thumb"), 144, circle=it.get("kind") == "artist")
-        t = ctk.CTkLabel(f, text=short(it.get("title"), 19), font=self.f_bold, text_color=T["fg"], anchor="w",
-                         width=144, height=18, cursor="hand2")
-        t.pack(padx=10, anchor="w")
+        sc = self.sc
+        px = int(144 * sc)
+        bg, hov = T["bg"], mix(T["bg"], T["fg"], .06)
+        f = tk.Frame(master, bg=bg, cursor="hand2", padx=int(10 * sc), pady=int(10 * sc))
+        cov = tk.Label(f, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
+        cov.pack(anchor="w")
+        self._tk_cover(cov, it.get("thumb"), px, circle=it.get("kind") == "artist")
         sub = it.get("artist") or it.get("kind", "").title()
         if it.get("kind") in ("playlist", "album") and sub and it["kind"].title() not in sub:
             sub = f"{it['kind'].title()} · {sub}"
-        s_ = ctk.CTkLabel(f, text=short(sub, 24), font=self.f_small, text_color=T["dim"], anchor="w", width=144,
-                          height=16, cursor="hand2")
-        s_.pack(padx=10, pady=(0, 10), anchor="w")
-        hov = mix(T["bg"], T["fg"], .06)
-        for w in (f, cov, t, s_):
-            w.bind("<Enter>", lambda e=None: f.winfo_exists() and f.configure(fg_color=hov))
-            w.bind("<Leave>", lambda e=None: f.winfo_exists() and f.configure(fg_color="transparent"))
+        t = tk.Label(f, text=short(it.get("title"), 19), font=(FONT, -int(13 * sc), "bold"), fg=T["fg"], bg=bg,
+                     anchor="w", bd=0, cursor="hand2")
+        t.pack(fill="x", pady=(int(8 * sc), 0))
+        s_ = tk.Label(f, text=short(sub, 24), font=(FONT, -int(11 * sc)), fg=T["dim"], bg=bg, anchor="w", bd=0,
+                      cursor="hand2")
+        s_.pack(fill="x")
+        parts = (f, cov, t, s_)
+
+        def paint(c):
+            for w in parts:
+                try:
+                    w.configure(bg=c)
+                except tk.TclError:
+                    pass
+        for w in parts:
+            w.bind("<Enter>", lambda e=None: paint(hov))
+            w.bind("<Leave>", lambda e=None: paint(bg))
             w.bind("<Button-1>", lambda e=None: self.home_activate(it, group))
             w.bind("<Button-3>", lambda e: self.popup_menu(self._item_menu(0, it), e.x_root, e.y_root))
         return f
+
+    def _tk_cover(self, label, url, px, circle=False):
+        """Cover art straight into a plain tk.Label; PhotoImages are cached so re-rendering Home is cheap."""
+        label._want = url
+        cache = self.__dict__.setdefault("_tk_imgs", {})
+
+        def put(ph):
+            try:
+                label._ph = ph
+                label.configure(image=ph)
+            except tk.TclError:
+                pass
+        key = (url, px, circle, T.get("name"))
+        if key in cache:
+            put(cache[key])
+            return
+        pkey = ("ph", px, circle, T.get("name"))
+        if pkey not in cache:
+            im = placeholder_cover(px)
+            cache[pkey] = ImageTk.PhotoImage(rounded(im.convert("RGB"), px // 2 if circle else px // 8))
+        put(cache[pkey])
+        if not url:
+            return
+
+        def work():
+            r = requests.get(url, timeout=10)
+            r.raise_for_status()
+            im = square(Image.open(io.BytesIO(r.content)).convert("RGB")).resize((px, px), Image.LANCZOS)
+            return rounded(im, px // 2 if circle else px // 8)
+
+        def done(im):
+            if len(cache) > 300:
+                for k in list(cache)[:60]:
+                    cache.pop(k, None)
+            ph = cache[key] = ImageTk.PhotoImage(im)
+            if getattr(label, "_want", None) == url:
+                put(ph)
+
+        self.task(work, done, fail=lambda m: None)
 
     def home_activate(self, it, group):
         if it["kind"] == "song":
@@ -3228,7 +3347,7 @@ class App:
         self.q_list.pack(fill="both", expand=True, pady=(12, 0))
 
     def _page_eq(self, outer):
-        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+        f = SmoothScroll(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
                                    scrollbar_button_hover_color=T["hover"])
         f.pack(fill="both", expand=True)
         top = ctk.CTkFrame(f, fg_color="transparent")
@@ -3301,7 +3420,7 @@ class App:
         self._eq_sync_ui()
 
     def _page_settings(self, outer):
-        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+        f = SmoothScroll(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
                                    scrollbar_button_hover_color=T["hover"])
         f.pack(fill="both", expand=True)
         self.heading(f, "Settings").pack(fill="x")
@@ -3443,6 +3562,32 @@ class App:
             sw.pack(anchor="w", padx=22, pady=4)
         ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=T["faint"],
                      anchor="w").pack(fill="x", padx=22, pady=(6, 16))
+
+        # credits
+        foot = ctk.CTkFrame(f, fg_color="transparent")
+        foot.pack(fill="x", pady=(26, 22))
+        ctk.CTkFrame(foot, fg_color=T["line"], height=1).pack(fill="x", padx=4, pady=(0, 18))
+        row = ctk.CTkFrame(foot, fg_color="transparent")
+        row.pack()
+        ctk.CTkLabel(row, text="", image=ctk.CTkImage(app_icon(64, T["accent"], T["accent2"]), size=(26, 26))).pack(
+            side="left", padx=(0, 10))
+        ctk.CTkLabel(row, text=APP, font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
+                     text_color=T["fg"]).pack(side="left")
+        ctk.CTkLabel(foot, text="Made with ♥ by Pedro", font=self.f_body, text_color=T["dim"]).pack(pady=(8, 10))
+        links = ctk.CTkFrame(foot, fg_color="transparent")
+        links.pack()
+
+        def copy_discord():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(DISCORD)
+            self.toast("Discord name copied: " + DISCORD)
+        for text, cmd in (("Discord  ·  " + DISCORD, copy_discord),
+                          ("GitHub  ·  Download latest", lambda: webbrowser.open(GITHUB_URL + "/releases/latest"))):
+            ctk.CTkButton(links, text=text, command=cmd, height=34, width=0, corner_radius=17, border_width=1,
+                          border_color=T["line"], fg_color=T["side"], hover_color=T["hover"], text_color=T["fg"],
+                          font=self.f_bold).pack(side="left", padx=5)
+        ctk.CTkLabel(foot, text=GITHUB_URL.replace("https://", ""), font=self.f_small, text_color=T["faint"],
+                     cursor="hand2").pack(pady=(10, 0))
 
     def _theme_swatch(self, th):
         w, h = 300, 128
@@ -4702,7 +4847,8 @@ class App:
 
     def show_window(self):
         self.root.deiconify()
-        self.root.state("normal")
+        self.root.state("zoomed" if getattr(self, "_was_zoomed", False) and sys.platform.startswith("win")
+                        else "normal")
         self.root.lift()
         self.root.attributes("-topmost", True)
         self.root.after(150, lambda: self.root.attributes("-topmost", False))
@@ -4713,6 +4859,10 @@ class App:
     def on_close(self):
         if self.tray and self.s["close_to_tray"]:
             self.save_settings(True)
+            try:
+                self._was_zoomed = self.root.state() == "zoomed"
+            except tk.TclError:
+                self._was_zoomed = False
             self.root.withdraw()
             if not self.s.get("tray_notified"):
                 self.s["tray_notified"] = True

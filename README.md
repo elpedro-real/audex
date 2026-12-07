@@ -4,6 +4,7 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **Smoother**: eased, merged scrolling (no more smearing on fast scrolls), lighter Home cards, and no heavy redraws when minimizing, restoring or reopening from the tray (a maximized window stays maximized).
 - **New look**: rounded floating cards, a top bar with search everywhere (**Ctrl+K**), a sidebar you can shrink to icons, pinned playlists, and an optional right panel with the current song and what's up next.
 - **New Home**: a big *Featured for you* spotlight (Play now / Start radio / Chill mode), a two-column **Quick picks** grid and an *All* chip next to the moods.
 - **Lyrics show the next line** too: on Now Playing, in the overlay and in Chill mode.
