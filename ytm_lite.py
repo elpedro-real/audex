@@ -391,6 +391,17 @@ def cover_colour(im):
     return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
 
 
+def square(im):
+    """Centre square crop; drops the black letterbox bars of 4:3 YouTube video thumbnails."""
+    w, h = im.size
+    if abs(w / h - 4 / 3) < 0.02:
+        band = int(w * 9 / 16)
+        im = im.crop((0, (h - band) // 2, w, (h + band) // 2))
+        w, h = im.size
+    m = min(w, h)
+    return im.crop(((w - m) // 2, (h - m) // 2, (w + m) // 2, (h + m) // 2))
+
+
 def greeting():
     h = time.localtime().tm_hour
     return "Good morning" if 5 <= h < 12 else ("Good afternoon" if 12 <= h < 18 else "Good evening")
@@ -1089,9 +1100,7 @@ class Thumbs:
                 r = requests.get(url, timeout=10)
                 r.raise_for_status()
                 im = Image.open(io.BytesIO(r.content)).convert("RGB")
-                w, h = im.size
-                m = min(w, h)
-                im = im.crop(((w - m) // 2, (h - m) // 2, (w + m) // 2, (h + m) // 2)).resize((px, px), Image.LANCZOS)
+                im = square(im).resize((px, px), Image.LANCZOS)
                 im = rounded(im, max(4, px // 7))
             except Exception:
                 pass
@@ -1130,9 +1139,9 @@ class ItemList(ctk.CTkFrame):
                                      selectmode="browse", style="YT.Treeview")
         t.heading("#0", text="")
         t.column("#0", width=int(self.px + 26 * app.sc), minwidth=int(self.px + 26 * app.sc), stretch=False)
-        for col, txt, w, stretch, anchor in (("title", "TITLE", 360, True, "w"),
-                                             ("artist", "ARTIST", 230, True, "w"),
-                                             ("extra", extra_heading, 96, False, "e")):
+        for col, txt, w, stretch, anchor in (("title", "TITLE", 280, True, "w"),
+                                             ("artist", "ARTIST", 170, True, "w"),
+                                             ("extra", extra_heading, 84, False, "e")):
             t.heading(col, text=txt, anchor=anchor)
             t.column(col, width=w, minwidth=40, stretch=stretch, anchor=anchor)
         t.tag_configure("cur", foreground=T["accent"])
@@ -2298,7 +2307,11 @@ class App:
         for w in self.home_body.winfo_children() + self.home_moods.winfo_children():
             w.destroy()
         n = self._home_n = self._home_cols()
-        for j, (title, params) in enumerate(self.home_data.get("moods", [])[:9]):
+        room = self.pages["home"].winfo_width() / max(1.0, ctk.ScalingTracker.get_widget_scaling(self.main)) - 60
+        for j, (title, params) in enumerate(self.home_data.get("moods", [])):
+            room -= len(title) * 7.5 + 44
+            if room < 0:
+                break
             on = self.home_mood and self.home_mood.get("title") == title
             ctk.CTkButton(self.home_moods, text=title, height=32, corner_radius=16, width=0, font=self.f_small,
                           fg_color=T["accent"] if on else T["card2"], text_color=T["on_accent"] if on else T["fg"],
@@ -2347,9 +2360,9 @@ class App:
         s_.pack(padx=10, pady=(0, 10), anchor="w")
         hov = mix(T["bg"], T["fg"], .06)
         for w in (f, cov, t, s_):
-            w.bind("<Enter>", lambda e: f.configure(fg_color=hov))
-            w.bind("<Leave>", lambda e: f.configure(fg_color="transparent"))
-            w.bind("<Button-1>", lambda e: self.home_activate(it, group))
+            w.bind("<Enter>", lambda e=None: f.winfo_exists() and f.configure(fg_color=hov))
+            w.bind("<Leave>", lambda e=None: f.winfo_exists() and f.configure(fg_color="transparent"))
+            w.bind("<Button-1>", lambda e=None: self.home_activate(it, group))
             w.bind("<Button-3>", lambda e: self.popup_menu(self._item_menu(0, it), e.x_root, e.y_root))
         return f
 
@@ -3514,9 +3527,7 @@ class App:
             r = requests.get(url, timeout=12)
             r.raise_for_status()
             im = Image.open(io.BytesIO(r.content)).convert("RGB")
-            w, h = im.size
-            s = min(w, h)
-            return im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2)).resize((512, 512), Image.LANCZOS)
+            return square(im).resize((512, 512), Image.LANCZOS)
 
         def done(im):
             if self._np_cover == url:
@@ -3698,9 +3709,7 @@ class App:
             r = requests.get(url, timeout=10)
             r.raise_for_status()
             im = Image.open(io.BytesIO(r.content)).convert("RGB")
-            w, h = im.size
-            s = min(w, h)
-            im = im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
+            im = square(im)
             return rounded(im.resize((size * 2, size * 2), Image.LANCZOS), size if circle else size // 4)
 
         def done(im):
