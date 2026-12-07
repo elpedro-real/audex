@@ -4,6 +4,10 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **New look**: rounded floating cards, a top bar with search everywhere (**Ctrl+K**), a sidebar you can shrink to icons, pinned playlists, and an optional right panel with the current song and what's up next.
+- **New Home**: a big *Featured for you* spotlight (Play now / Start radio / Chill mode), a two-column **Quick picks** grid and an *All* chip next to the moods.
+- **Lyrics show the next line** too: on Now Playing, in the overlay and in Chill mode.
+- **Fixed**: the visualizer on Now Playing stayed frozen when the window was maximized or fullscreen.
 - **Chill mode** (F11, the Chill mode button, or the tray menu): a clean fullscreen screen with a big clock, the cover on a blurred colour backdrop, live lyrics and a soft visualizer. Keeps the screen on, hides the mouse, drifts slowly so nothing burns into OLED screens. Press **L** for a big-lyrics view. It can also start by itself when you're away (Settings).
 - **Sleep timer** (moon button): stop in 15–90 minutes with a gentle fade-out, or at the end of the song.
 - **Start radio** from any song (right-click), **keep the screen on while playing**, optional song-change notifications.

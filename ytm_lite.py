@@ -347,6 +347,15 @@ def draw_icon(name, color, size=24, scale=2):
         d.arc(box(.24, .24, .76, .76), 130, 230, fill=c, width=w)
         d.arc(box(.06, .06, .94, .94), -50, 50, fill=c, width=w)
         d.arc(box(.06, .06, .94, .94), 130, 230, fill=c, width=w)
+    elif name == "sidebar":
+        d.rounded_rectangle(box(.1, .16, .9, .84), radius=S * .1, outline=c, width=w)
+        d.line([P(.4, .18), P(.4, .82)], fill=c, width=w)
+    elif name == "panel":
+        d.rounded_rectangle(box(.1, .16, .9, .84), radius=S * .1, outline=c, width=w)
+        d.rounded_rectangle(box(.58, .16, .9, .84), radius=S * .1, fill=c)
+    elif name == "refresh":
+        d.arc(box(.16, .16, .84, .84), 30, 320, fill=c, width=w)
+        d.polygon([P(.86, .14), P(.88, .44), P(.6, .36)], fill=c)
     elif name == "trash":
         d.line([P(.18, .26), P(.82, .26)], fill=c, width=w)
         d.line([P(.4, .16), P(.6, .16)], fill=c, width=w)
@@ -414,6 +423,30 @@ def square(im):
         w, h = im.size
     m = min(w, h)
     return im.crop(((w - m) // 2, (h - m) // 2, (w + m) // 2, (h + m) // 2))
+
+
+def card_frame(img, radius, outer, line=None):
+    """Give a rendered image rounded corners on the colour behind it (for canvases inside rounded cards)."""
+    w, h = img.size
+    S = 3
+    mask = Image.new("L", (w * S, h * S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, w * S - 1, h * S - 1], radius=radius * S, fill=255)
+    mask = mask.resize((w, h), Image.LANCZOS)
+    out = Image.new("RGB", (w, h), outer)
+    out.paste(img.convert("RGB"), (0, 0), mask)
+    if line:
+        ol = Image.new("L", (w * S, h * S), 0)
+        ImageDraw.Draw(ol).rounded_rectangle([0, 0, w * S - 1, h * S - 1], radius=radius * S, outline=255, width=S)
+        out.paste(Image.new("RGB", (w, h), line), (0, 0), ol.resize((w, h), Image.LANCZOS))
+    return out
+
+
+def pill_image(w, h, fill, outline=None, scale=1.0):
+    S = 3
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
+    ImageDraw.Draw(im).rounded_rectangle([0, 0, w * S - 1, h * S - 1], radius=h * S // 2, fill=fill,
+                                         outline=outline, width=S if outline else 0)
+    return im.resize((w, h), Image.LANCZOS)
 
 
 def greeting():
@@ -1386,7 +1419,7 @@ class NowPlaying:
     def __init__(self, master, app):
         self.app = app
         self.sc = app.sc
-        self.c = tk.Canvas(master, bg=T["bg"], highlightthickness=0)
+        self.c = tk.Canvas(master, bg=T["shell"], highlightthickness=0)
         self.cover_src = None
         self._bg_job = None
         self._imgs = {}
@@ -1429,6 +1462,8 @@ class NowPlaying:
         fade = gradient(w, h, T["bg"], T["bg"], vertical=True).convert("RGBA")
         fade.putalpha(gradient(w, h, "#000000", "#ffffff", vertical=True).convert("L").point(lambda v: int(v * .85)))
         bg = Image.alpha_composite(bg.convert("RGBA"), fade)
+        bg = card_frame(bg, int(22 * sc), T["shell"], T["line"])
+        c.configure(bg=T["shell"])
         self._imgs["bg"] = ImageTk.PhotoImage(bg)
         c.create_image(0, 0, image=self._imgs["bg"], anchor="nw")
 
@@ -1471,10 +1506,12 @@ class NowPlaying:
             c.create_image(tx, by, image=self._imgs["lyr"], anchor="nw", tags=("lyrbtn",))
             c.create_text(tx + bw / 2, by + bh / 2, text="♪  LYRICS", fill=T["accent"],
                           font=(HEAD, -int(13 * sc), "bold"), tags=("lyrbtn",))
-            self.line_id = c.create_text(tx, by + bh + 22 * sc, text="", anchor="nw", fill=T["fg"], width=tw,
+            self.line_id = c.create_text(tx, by + bh + 20 * sc, text="", anchor="nw", fill=T["fg"], width=tw,
                                          font=(HEAD, -int(20 * sc), "bold"))
+            self.next_id = c.create_text(tx, by + bh + 52 * sc, text="", anchor="nw", fill=T["faint"], width=tw,
+                                         font=(HEAD, -int(16 * sc), "bold"))
         else:
-            self.line_id = None
+            self.line_id = self.next_id = None
         # visualizer
         vy0 = pad + size + int(36 * sc)
         vy1 = h - int(64 * sc)
@@ -1500,14 +1537,21 @@ class NowPlaying:
                                     text=short(f"{it['title']} · {it.get('artist', '')}", 42),
                                     tags=("upnext", f"q{j}"))
                 bb = c.bbox(tid)
-                x = (bb[2] if bb else x + 200) + int(26 * sc)
-                if x > w - pad:
+                if bb and bb[2] > w - pad // 2:
+                    c.delete(tid)
                     break
+                x = (bb[2] if bb else x + 200) + int(26 * sc)
 
-    def set_line(self, text):
-        if self.line_id and text != self._line:
-            self._line = text
-            self.c.itemconfigure(self.line_id, text=("“" + text + "”") if text else "")
+    def set_lines(self, around):
+        if self.line_id and around != self._line:
+            self._line = around
+            cur, nxt = (around[1], around[2]) if around else ("", "")
+            self.c.itemconfigure(self.line_id, text=cur)
+            if self.next_id:
+                self.c.itemconfigure(self.next_id, text=nxt)
+                bb = self.c.bbox(self.line_id)
+                if bb:
+                    self.c.coords(self.next_id, bb[0], bb[3] + 8 * self.sc)
 
     def _click_next(self, e):
         for tag in self.c.gettags("current"):
@@ -1598,13 +1642,14 @@ class LyricsView:
         bg, cur_c, past_c, fut_c = self._palette()
         self.cols = (cur_c, past_c, fut_c)
         grad = gradient(w, h, bg, mix(bg, T["bg"], .75), vertical=True)
-        self._img = ImageTk.PhotoImage(grad)
+        framed = card_frame(grad, int(22 * sc), T["shell"], T["line"]).convert("RGB")
+        self._img = ImageTk.PhotoImage(framed)
         c.create_image(0, 0, image=self._img, anchor="nw")
-        c.configure(bg=bg)
+        c.configure(bg=T["shell"])
         t = self.app.current()
         pad = int(56 * sc)
         band = int(96 * sc)
-        fade = gradient(w, band, bg, bg, vertical=True).convert("RGBA")
+        fade = framed.crop((0, 0, w, band)).convert("RGBA")
         alpha = Image.new("L", (1, band))
         for yy in range(band):
             alpha.putpixel((0, yy), 255 if yy < band * .55 else int(255 * (1 - (yy - band * .55) / (band * .45))))
@@ -1862,6 +1907,8 @@ class ChillMode:
                                              text="", font=(HEAD, -int(h * 0.018)), tags=("drift",))
             self.ids["line"] = c.create_text(tx + dx, py + h * 0.07 + dy, anchor="nw", fill=mix(base, "#ffffff", .7),
                                              width=tw, text="", font=(HEAD, -int(h * 0.032), "bold"), tags=("drift",))
+            self.ids["next"] = c.create_text(tx + dx, py + h * 0.13 + dy, anchor="nw", fill="#9a9aa6",
+                                             width=tw, text="", font=(HEAD, -int(h * 0.024), "bold"), tags=("drift",))
         else:
             self.prog = None
             fw = int(w * 0.8)
@@ -1967,7 +2014,12 @@ class ChillMode:
         self._line = around
         if self.mode == "cover":
             if "line" in self.ids:
-                self.c.itemconfigure(self.ids["line"], text=("“" + around[1] + "”") if around and around[1] else "")
+                self.c.itemconfigure(self.ids["line"], text=around[1] if around and around[1] else "")
+                self.c.itemconfigure(self.ids["next"], text=around[2] if around else "")
+                bb = self.c.bbox(self.ids["line"])
+                if bb:
+                    x0, y0 = self.c.coords(self.ids["next"])
+                    self.c.coords(self.ids["next"], bb[0], bb[3] + 6)
         elif "l1" in self.ids:
             if around:
                 for k in range(3):
@@ -2056,6 +2108,8 @@ class Overlay:
         self.artist = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=FONT, size=11), text_color=T["dim"],
                                    anchor="w", height=16)
         self.artist.pack(fill="x")
+        self.nextl = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=FONT, size=11), text_color=T["faint"],
+                                  anchor="w", height=15)
         self.viz = tk.Canvas(mid, bg=T["card"], highlightthickness=0, height=int(22 * sc))
         self.viz.pack(fill="x", pady=(4, 0))
         self.vbars = []
@@ -2132,15 +2186,22 @@ class Overlay:
         frac = (pos / dur) if dur else 0
         self.prog.coords(self.prog_fg, 2, y, 2 + max(0, min(1, frac)) * (w - 4), y)
 
-    def set_line(self, text):
-        if text == getattr(self, "_line", None):
+    def set_lines(self, around):
+        if around == getattr(self, "_line", None):
             return
-        self._line = text
-        if text:
-            self.artist.configure(text="♪ " + short(text, 34), text_color=T["accent"])
+        self._line = around
+        if around and around[1]:
+            self.artist.configure(text="♪ " + short(around[1], 36), text_color=T["accent"])
+            self.nextl.configure(text=short(around[2], 44) if around[2] else "")
+            if not self.nextl.winfo_ismapped():
+                self.nextl.pack(fill="x", after=self.artist)
+                self.card.configure(height=120)
         else:
             t = self.app.current()
             self.artist.configure(text=short(t.get("artist", "") if t else "Nothing playing", 40), text_color=T["dim"])
+            if self.nextl.winfo_ismapped():
+                self.nextl.pack_forget()
+                self.card.configure(height=104)
 
     def refresh(self):
         t = self.app.current()
@@ -2401,9 +2462,7 @@ class App:
 
     def heading(self, master, text, sub=None):
         f = ctk.CTkFrame(master, fg_color="transparent")
-        ctk.CTkLabel(f, text=text, font=self.f_title, text_color=T["fg"], anchor="w", height=40).pack(anchor="w")
-        bar = gradient(int(64 * self.sc), max(2, int(3 * self.sc)), T["accent"], T["accent2"])
-        ctk.CTkLabel(f, text="", image=ctk.CTkImage(bar, bar, size=(64, 3)), height=6).pack(anchor="w", pady=(2, 6))
+        ctk.CTkLabel(f, text=text, font=self.f_title, text_color=T["fg"], anchor="w", height=42).pack(anchor="w")
         if sub:
             ctk.CTkLabel(f, text=sub, font=self.f_body, text_color=T["dim"], anchor="w", justify="left").pack(anchor="w")
         return f
@@ -2446,53 +2505,16 @@ class App:
     # ------------------------------------------------ layout
     def _build(self):
         r = self.root
+        r.configure(fg_color=T["shell"])
+        r.grid_columnconfigure(0, weight=0)
         r.grid_columnconfigure(1, weight=1)
-        r.grid_rowconfigure(0, weight=1)
-
-        sb = self.sidebar = ctk.CTkFrame(r, fg_color=T["side"], corner_radius=0, width=228)
-        sb.grid(row=0, column=0, sticky="nsw")
-        sb.pack_propagate(False)
-        logo = ctk.CTkFrame(sb, fg_color="transparent")
-        logo.pack(fill="x", padx=20, pady=(22, 20))
-        li = app_icon(96, T["accent"], T["accent2"])
-        ctk.CTkLabel(logo, text="", image=ctk.CTkImage(li, li, size=(34, 34))).pack(side="left")
-        tx = ctk.CTkFrame(logo, fg_color="transparent")
-        tx.pack(side="left", padx=12)
-        ctk.CTkLabel(tx, text="YTM LITE", font=ctk.CTkFont(family=HEAD, size=19, weight="bold"),
-                     text_color=T["fg"], height=20).pack(anchor="w")
-        ctk.CTkLabel(tx, text="music, lighter", font=ctk.CTkFont(family=HEAD, size=11),
-                     text_color=T["accent"], height=14).pack(anchor="w")
-        self.nav = {}
-        for key, label, ic in (("home", "Home", "home"), ("now", "Now Playing", "now"),
-                               ("lyrics", "Lyrics", "lyrics"), ("search", "Search", "search"),
-                               ("library", "Library", "library"), ("queue", "Queue", "queue"),
-                               ("eq", "Equalizer", "eq"), ("settings", "Settings", "settings")):
-            if key == "search":
-                ctk.CTkFrame(sb, fg_color=mix(T["side"], T["fg"], .07), height=1).pack(fill="x", padx=26, pady=8)
-            row = ctk.CTkFrame(sb, fg_color="transparent", height=40)
-            row.pack(fill="x", padx=12, pady=1)
-            ind = ctk.CTkFrame(row, width=4, height=22, corner_radius=2, fg_color="transparent")
-            ind.pack(side="left", padx=(0, 6))
-            b = ctk.CTkButton(row, text="  " + label, anchor="w", height=40, corner_radius=12, font=self.f_bold,
-                              fg_color="transparent", hover_color=T["hover"], text_color=T["dim"],
-                              image=self.icon(ic, T["dim"], 20), command=lambda k=key: self.show(k))
-            b.pack(side="left", fill="x", expand=True)
-            self.nav[key] = (b, ic, ind)
-        ov = ctk.CTkButton(sb, text="  Overlay", anchor="w", height=42, corner_radius=12, font=self.f_bold,
-                           fg_color=mix(T["side"], T["accent"], .1), hover_color=mix(T["side"], T["accent"], .2),
-                           text_color=T["fg"], image=self.icon("overlay", T["accent"], 20), command=self.toggle_overlay,
-                           border_width=1, border_color=mix(T["side"], T["accent"], .35))
-        self.acct_badge = ctk.CTkLabel(sb, text="", font=self.f_small, text_color=T["faint"], anchor="w")
-        self.acct_badge.pack(side="bottom", fill="x", padx=24, pady=(6, 16))
-        ov.pack(side="bottom", fill="x", padx=22)
-        ctk.CTkButton(sb, text="  Chill mode", anchor="w", height=42, corner_radius=12, font=self.f_bold,
-                      fg_color=mix(T["side"], T["accent2"], .1), hover_color=mix(T["side"], T["accent2"], .2),
-                      text_color=T["fg"], image=self.icon("chill", T["accent2"], 20), command=self.toggle_chill,
-                      border_width=1, border_color=mix(T["side"], T["accent2"], .35)).pack(side="bottom", fill="x",
-                                                                                         padx=22, pady=(0, 8))
-
-        self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=0)
-        self.main.grid(row=0, column=1, sticky="nsew")
+        r.grid_columnconfigure(2, weight=0)
+        r.grid_rowconfigure(1, weight=1)
+        self.sidebar = self.rpanel = None
+        self._build_topbar()
+        self._build_sidebar()
+        self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=22, border_width=1, border_color=T["line"])
+        self.main.grid(row=1, column=1, sticky="nsew", pady=(0, 6))
         self.pages = {}
         for name, builder in (("home", self._page_home), ("lyrics", self._page_lyrics),
                               ("now", self._page_now), ("search", self._page_search),
@@ -2504,8 +2526,210 @@ class App:
             self.pages[name] = f
         self.toast_lbl = ctk.CTkLabel(self.main, text="", fg_color=T["card2"], corner_radius=14, text_color=T["fg"],
                                       font=self.f_body, height=40)
+        self._build_panel()
         self._build_player()
         self.refresh_account_badge()
+
+    # ------------------------------------------------ top bar
+    def _build_topbar(self):
+        r = self.root
+        tb = self.topbar = ctk.CTkFrame(r, fg_color="transparent", height=50)
+        tb.grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 8))
+        left = ctk.CTkFrame(tb, fg_color="transparent")
+        left.place(x=0, rely=0.5, anchor="w")
+        self.icon_btn(left, "sidebar", self.toggle_sidebar, size=18, box=34).pack(side="left", padx=(2, 10))
+        li = app_icon(96, T["accent"], T["accent2"])
+        ctk.CTkLabel(left, text="", image=ctk.CTkImage(li, li, size=(30, 30))).pack(side="left")
+        ctk.CTkLabel(left, text="YTM LITE", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
+                     text_color=T["fg"]).pack(side="left", padx=(10, 8))
+        ctk.CTkButton(left, text=T["name"].upper(), height=24, width=0, corner_radius=7, border_width=1,
+                      border_color=T["line"], fg_color=T["side"], hover_color=T["hover"], text_color=T["dim"],
+                      font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11, weight="bold"),
+                      command=lambda: self.show("settings")).pack(side="left")
+        # central search
+        box = ctk.CTkFrame(tb, fg_color=T["side"], corner_radius=14, border_width=1, border_color=T["line"],
+                           height=42, width=520)
+        box.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.42)
+        ctk.CTkLabel(box, text="", image=self.icon("search", T["faint"], 16), width=20).pack(side="left", padx=(14, 6))
+        ctk.CTkLabel(box, text="Ctrl K", font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11),
+                     text_color=T["dim"], fg_color=T["card2"], corner_radius=6, height=22, width=48).pack(
+            side="right", padx=10)
+        self.search_entry = ctk.CTkEntry(box, placeholder_text="Search songs, artists, playlists… or paste a link",
+                                         height=36, border_width=0, fg_color=T["side"], text_color=T["fg"],
+                                         placeholder_text_color=T["faint"], font=self.f_body)
+        self.search_entry.pack(side="left", fill="x", expand=True, pady=3)
+        self.search_entry.bind("<Return>", lambda e: (self.show("search"), self.do_search()))
+        right = ctk.CTkFrame(tb, fg_color="transparent")
+        right.place(relx=1.0, rely=0.5, anchor="e")
+
+        def top_pill(text, icon, cmd):
+            return ctk.CTkButton(right, text=text, command=cmd, height=36, width=0, corner_radius=12, border_width=1,
+                                 border_color=T["line"], fg_color=T["side"], hover_color=T["hover"],
+                                 text_color=T["fg"], font=self.f_bold, image=self.icon(icon, T["dim"], 16))
+        top_pill("Chill", "chill", self.toggle_chill).pack(side="left", padx=(0, 8))
+        self.btn_ov = top_pill("Overlay", "overlay", self.toggle_overlay)
+        self.btn_ov.pack(side="left", padx=(0, 8))
+        self.btn_panel = self.icon_btn(right, "panel", self.toggle_panel, size=18, box=36,
+                                       color=T["accent"] if self.s["panel_on"] else T["dim"])
+        self.btn_panel.configure(border_width=1, border_color=T["line"], fg_color=T["side"], corner_radius=12)
+        self.btn_panel.pack(side="left")
+
+    # ------------------------------------------------ sidebar
+    def _build_sidebar(self):
+        if self.sidebar:
+            self.sidebar.destroy()
+        small = self.s["sidebar_small"]
+        sb = self.sidebar = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=20, border_width=1,
+                                         border_color=T["line"], width=72 if small else 224)
+        sb.grid(row=1, column=0, sticky="nsw", padx=(12, 6), pady=(0, 6))
+        sb.pack_propagate(False)
+        sec = ctk.CTkFont(family=HEAD, size=11, weight="bold")
+        if not small:
+            ctk.CTkLabel(sb, text="NAVIGATE", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=22,
+                                                                                               pady=(16, 6))
+        else:
+            ctk.CTkFrame(sb, fg_color="transparent", height=10).pack()
+        self.nav = {}
+        for key, label, ic in (("home", "Home", "home"), ("now", "Now Playing", "now"),
+                               ("lyrics", "Lyrics", "lyrics"), ("search", "Search", "search"),
+                               ("library", "Library", "library"), ("queue", "Queue", "queue"),
+                               ("eq", "Studio EQ", "eq"), ("settings", "Settings", "settings")):
+            b = ctk.CTkButton(sb, text="" if small else "  " + label, anchor="center" if small else "w", height=38,
+                              width=44 if small else 0, corner_radius=11, font=self.f_bold, border_width=1,
+                              border_color=T["side"], fg_color="transparent", hover_color=T["hover"],
+                              text_color=T["dim"], image=self.icon(ic, T["dim"], 18),
+                              command=lambda k=key: self.show(k))
+            b.pack(fill=None if small else "x", padx=12, pady=1)
+            dot = None
+            if key == "eq" and not small:
+                dot = ctk.CTkFrame(b, width=7, height=7, corner_radius=4,
+                                   fg_color=T["accent"] if self.s["eq_enabled"] else T["side"])
+                dot.place(relx=1.0, x=-14, rely=0.5, anchor="e")
+            self.nav[key] = (b, ic, dot)
+        self.pins = None
+        if not small:
+            ctk.CTkLabel(sb, text="PINNED", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=22,
+                                                                                             pady=(18, 4))
+            self.pins = ctk.CTkFrame(sb, fg_color="transparent")
+            self.pins.pack(fill="x", padx=12)
+            self._refresh_pins()
+        self.acct_badge = ctk.CTkLabel(sb, text="", font=self.f_small, text_color=T["faint"], anchor="w")
+        self.acct_badge.pack(side="bottom", fill="x", padx=22, pady=(4, 14))
+        if self.page:
+            self._sync_nav()
+        try:
+            self.refresh_account_badge()
+        except AttributeError:
+            pass
+
+    def _refresh_pins(self):
+        if not self.pins:
+            return
+        for w in self.pins.winfo_children():
+            w.destroy()
+        cols = [T["accent"], T["accent2"], "#ff5d73", "#ffb547", "#3dffb0", "#4da3ff", "#c084fc"]
+        items = [x for x in self.s["saved"] if x["kind"] in ("playlist", "album")][:7]
+        if not items:
+            ctk.CTkLabel(self.pins, text="Save a playlist or album\nand it shows up here.", font=self.f_small,
+                         text_color=T["faint"], justify="left", anchor="w").pack(fill="x", padx=10, pady=4)
+            return
+        for i, it in enumerate(items):
+            b = ctk.CTkButton(self.pins, text="   " + short(it.get("title"), 22), anchor="w", height=32, width=0,
+                              corner_radius=10, fg_color="transparent", hover_color=T["hover"], text_color=T["dim"],
+                              font=self.f_body, command=lambda x=it: self.open_collection(x))
+            b.pack(fill="x", pady=0)
+            ctk.CTkFrame(b, width=8, height=8, corner_radius=4, fg_color=cols[i % len(cols)]).place(x=12, rely=0.5,
+                                                                                                    anchor="w")
+            b.bind("<Button-3>", lambda e, x=it: self.popup_menu(self._item_menu(0, x), e.x_root, e.y_root))
+
+    def toggle_sidebar(self):
+        self.s["sidebar_small"] = not self.s["sidebar_small"]
+        self.save_settings()
+        self._build_sidebar()
+        self.later("home-resize", 250, self._home_resized)
+
+    def _sync_nav(self):
+        for key, (b, ic, dot) in self.nav.items():
+            on = key == self.page or (key == "library" and self.page == "collection")
+            b.configure(fg_color=mix(T["side"], T["fg"], .07) if on else "transparent",
+                        border_color=T["line"] if on else T["side"],
+                        text_color=T["fg"] if on else T["dim"], image=self.icon(ic, T["accent"] if on else T["dim"], 18))
+            if dot:
+                dot.configure(fg_color=T["accent"] if self.s["eq_enabled"] else
+                              (mix(T["side"], T["fg"], .07) if on else T["side"]))
+
+    # ------------------------------------------------ right panel (now playing + up next)
+    def _build_panel(self):
+        if self.rpanel:
+            self.rpanel.destroy()
+            self.rpanel = None
+        if not self.s["panel_on"]:
+            self.main.grid_configure(padx=(0, 12))
+            return
+        self.main.grid_configure(padx=(0, 6))
+        p = self.rpanel = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=20, border_width=1,
+                                       border_color=T["line"], width=284)
+        p.grid(row=1, column=2, sticky="nse", padx=(0, 12), pady=(0, 6))
+        p.pack_propagate(False)
+        sec = ctk.CTkFont(family=HEAD, size=11, weight="bold")
+        ctk.CTkLabel(p, text="NOW PLAYING", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=20,
+                                                                                             pady=(16, 8))
+        self.panel_cover = ctk.CTkLabel(p, text="", width=244, height=244, cursor="hand2")
+        self.panel_cover.pack(padx=20)
+        self.panel_cover.bind("<Button-1>", lambda e: self.show("now"))
+        self.panel_title = ctk.CTkLabel(p, text="", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
+                                        text_color=T["fg"], anchor="w", justify="left", wraplength=240)
+        self.panel_title.pack(fill="x", padx=20, pady=(10, 0))
+        self.panel_artist = ctk.CTkLabel(p, text="", font=self.f_body, text_color=T["dim"], anchor="w")
+        self.panel_artist.pack(fill="x", padx=20)
+        ctk.CTkLabel(p, text="UP NEXT", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=20,
+                                                                                         pady=(14, 4))
+        self.panel_list = ctk.CTkFrame(p, fg_color="transparent")
+        self.panel_list.pack(fill="both", expand=True, padx=10)
+        self.refresh_panel()
+
+    def toggle_panel(self):
+        self.s["panel_on"] = not self.s["panel_on"]
+        self.save_settings()
+        self._build_panel()
+        self.btn_panel.configure(image=self.icon("panel", T["accent"] if self.s["panel_on"] else T["dim"], 18))
+        self.later("home-resize", 250, self._home_resized)
+
+    def refresh_panel(self):
+        if not self.rpanel:
+            return
+        t = self.current()
+        try:
+            self.panel_title.configure(text=short(t["title"], 60) if t else "Nothing playing")
+            self.panel_artist.configure(text=short(t.get("artist", ""), 34) if t else "")
+            self._set_cover(self.panel_cover, t.get("thumb") if t else None, 244)
+            for w in self.panel_list.winfo_children():
+                w.destroy()
+            nxt = self.up_next(7)
+            if not nxt:
+                ctk.CTkLabel(self.panel_list, text="Nothing queued", font=self.f_small, text_color=T["faint"],
+                             anchor="w").pack(fill="x", padx=10)
+            for j, it in nxt:
+                row = ctk.CTkFrame(self.panel_list, fg_color="transparent", corner_radius=10, height=50)
+                row.pack(fill="x", pady=1)
+                cov = ctk.CTkLabel(row, text="", width=38, height=38)
+                cov.pack(side="left", padx=(8, 10), pady=6)
+                self._set_cover(cov, it.get("thumb"), 38)
+                tx = ctk.CTkFrame(row, fg_color="transparent")
+                tx.pack(side="left", fill="x", expand=True)
+                a = ctk.CTkLabel(tx, text=short(it["title"], 22), font=self.f_bold, text_color=T["fg"], anchor="w",
+                                 height=17)
+                a.pack(fill="x")
+                b = ctk.CTkLabel(tx, text=short(it.get("artist", ""), 30), font=self.f_small, text_color=T["dim"],
+                                 anchor="w", height=15)
+                b.pack(fill="x")
+                hov = T["hover"]
+                for w in (row, cov, tx, a, b):
+                    w.bind("<Enter>", lambda e=None, r_=row: r_.winfo_exists() and r_.configure(fg_color=hov))
+                    w.bind("<Leave>", lambda e=None, r_=row: r_.winfo_exists() and r_.configure(fg_color="transparent"))
+                    w.bind("<Button-1>", lambda e=None, k=j: self.play_index(k))
+        except tk.TclError:
+            pass
 
     def show(self, name):
         if self.page and self.page != "collection":
@@ -2515,15 +2739,11 @@ class App:
         if name in ("now", "lyrics"):
             self.pages[name].pack(fill="both", expand=True)
         elif name == "home":
-            self.pages[name].pack(fill="both", expand=True, padx=(26, 8), pady=(20, 0))
+            self.pages[name].pack(fill="both", expand=True, padx=(18, 6), pady=(16, 8))
         else:
-            self.pages[name].pack(fill="both", expand=True, padx=34, pady=(28, 14))
+            self.pages[name].pack(fill="both", expand=True, padx=30, pady=(22, 14))
         self.page = name
-        for key, (b, ic, ind) in self.nav.items():
-            on = key == name
-            b.configure(fg_color=mix(T["side"], T["accent"], .1) if on else "transparent",
-                        text_color=T["fg"] if on else T["dim"], image=self.icon(ic, T["accent"] if on else T["dim"], 20))
-            ind.configure(fg_color=T["accent"] if on else "transparent")
+        self._sync_nav()
         if name == "queue":
             self.refresh_queue()
         elif name == "library":
@@ -2560,19 +2780,132 @@ class App:
         self.lyr.c.pack(fill="both", expand=True)
 
     def _page_home(self, outer):
-        f = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
-                                   scrollbar_button_hover_color=T["hover"])
+        f = self.home_scroll = ctk.CTkScrollableFrame(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+                                                      scrollbar_button_hover_color=T["hover"])
         f.pack(fill="both", expand=True)
         top = ctk.CTkFrame(f, fg_color="transparent")
         top.pack(fill="x", padx=8)
-        self.heading(top, greeting(), "Fresh picks from YouTube Music, mixed with what you've been playing.").pack(
+        self.heading(top, greeting(), "Fresh picks from YouTube Music, tuned to what you've been playing.").pack(
             side="left")
-        self.pill(top, "Refresh", lambda: self.load_home(force=True)).pack(side="right", anchor="n", pady=(6, 0))
+        ctk.CTkButton(top, text="Refresh mix", command=lambda: self.load_home(force=True), height=38, width=0,
+                      corner_radius=12, border_width=1, border_color=T["line"], fg_color=T["side"],
+                      hover_color=T["hover"], text_color=T["fg"], font=self.f_bold,
+                      image=self.icon("refresh", T["fg"], 15)).pack(side="right", anchor="n", pady=(6, 0))
         self.home_moods = ctk.CTkFrame(f, fg_color="transparent", height=1)
-        self.home_moods.pack(fill="x", padx=8, pady=(12, 4))
+        self.home_moods.pack(fill="x", padx=8, pady=(14, 6))
+        self.hero = tk.Canvas(f, bg=T["bg"], highlightthickness=0, height=int(196 * self.sc))
+        self.hero.pack(fill="x", padx=8, pady=(10, 0))
+        self.hero_item = None
+        self.hero_img = None
+        self.hero_col = None
+        self._hero_imgs = {}
+        self.hero.bind("<Configure>", lambda e: self.later("hero", 60, self._draw_hero))
+        for tag, fn in (("h_play", lambda: self.hero_item and self.home_activate(self.hero_item, self._hero_group)),
+                        ("h_radio", lambda: self.hero_item and self.start_radio(self.hero_item)),
+                        ("h_chill", lambda: (self.hero_item and self.home_activate(self.hero_item, self._hero_group),
+                                             self.root.after(600, lambda: None if self.chill else self.toggle_chill())))):
+            self.hero.tag_bind(tag, "<Button-1>", lambda e, f_=fn: f_())
+            self.hero.tag_bind(tag, "<Enter>", lambda e: self.hero.configure(cursor="hand2"))
+            self.hero.tag_bind(tag, "<Leave>", lambda e: self.hero.configure(cursor=""))
+        self._hero_group = []
         self.home_body = ctk.CTkFrame(f, fg_color="transparent", height=1)
         self.home_body.pack(fill="both", expand=True)
         outer.bind("<Configure>", lambda e: self.later("home-resize", 250, self._home_resized))
+
+    def _set_hero(self, it, group, label):
+        self._hero_group = group
+        self._hero_label = label
+        if self.hero_item and it and self.hero_item.get("id") == it.get("id") and self.hero_img is not None:
+            self._draw_hero()
+            return
+        self.hero_item, self.hero_img, self.hero_col = it, None, None
+        self._draw_hero()
+        url = hires(it.get("thumb"), 400) if it else None
+        if not url:
+            return
+
+        def work():
+            r = requests.get(url, timeout=10)
+            r.raise_for_status()
+            return square(Image.open(io.BytesIO(r.content)).convert("RGB")).resize((400, 400), Image.LANCZOS)
+
+        def done(im):
+            if self.hero_item is it:
+                self.hero_img, self.hero_col = im, cover_colour(im)
+                self._draw_hero()
+
+        self.task(work, done, fail=lambda m: None)
+
+    def _draw_hero(self):
+        c, sc = self.hero, self.sc
+        try:
+            w, h = max(400, c.winfo_width()), max(120, c.winfo_height())
+        except tk.TclError:
+            return
+        c.delete("all")
+        it = self.hero_item
+        if not it:
+            c.configure(height=1)
+            return
+        c.configure(height=int(196 * sc))
+        col = self.hero_col or T["accent"]
+        if T.get("light"):
+            a, b = mix("#ffffff", col, .28), mix("#ffffff", T["accent2"], .18)
+        else:
+            a, b = mix(T["card"], col, .42), mix(T["card"], T["accent2"], .2)
+        base = gradient(w, h, a, b)
+        glow = Image.new("RGB", (w // 4, h // 4), a)
+        ImageDraw.Draw(glow).ellipse([-w * .05, -h * .2, w * .12, h * .2], fill=mix(a, col, .5))
+        base = Image.blend(base, glow.filter(ImageFilter.GaussianBlur(h // 10)).resize((w, h)), .5)
+        self._hero_imgs["bg"] = ImageTk.PhotoImage(card_frame(base, int(20 * sc), T["bg"], mix(a, T["fg"], .12)))
+        c.create_image(0, 0, image=self._hero_imgs["bg"], anchor="nw")
+        cs = h - int(52 * sc)
+        x = int(26 * sc)
+        cov = self.hero_img or placeholder_cover(400)
+        cov = rounded(cov.convert("RGB").resize((cs, cs), Image.LANCZOS), int(cs * .08))
+        self._hero_imgs["cov"] = ImageTk.PhotoImage(cov)
+        c.create_image(x, (h - cs) // 2, image=self._hero_imgs["cov"], anchor="nw", tags=("h_play",))
+        tx = x + cs + int(24 * sc)
+        label = "●  FEATURED FOR YOU  ·  " + (getattr(self, "_hero_label", "") or "").upper()
+        f_chip = (HEAD, -int(11 * sc), "bold")
+        tid = c.create_text(tx + 12 * sc, (h - cs) // 2 + 14 * sc, text=label, anchor="w", fill=T["fg"], font=f_chip)
+        bb = c.bbox(tid)
+        chip = pill_image(int(bb[2] - bb[0] + 24 * sc), int(24 * sc), mix(a, "#000000" if not T.get("light") else
+                                                                          "#ffffff", .35), outline=mix(a, T["fg"], .2))
+        self._hero_imgs["chip"] = ImageTk.PhotoImage(chip)
+        c.create_image(tx, (h - cs) // 2 + 2 * sc, image=self._hero_imgs["chip"], anchor="nw")
+        c.tag_raise(tid)
+        c.itemconfigure(tid, fill=T["fg"])
+        tw = w - tx - 30 * sc
+        t1 = c.create_text(tx, (h - cs) // 2 + 38 * sc, text=it.get("title", ""), anchor="nw", fill=T["fg"], width=tw,
+                           font=(HEAD, -int((26 if len(it.get("title", "")) < 34 else 21) * sc), "bold"))
+        bb = c.bbox(t1)
+        sub = " • ".join(x_ for x_ in (it.get("artist"), it.get("kind", "").title() if it.get("kind") != "song"
+                                         else it.get("album")) if x_)
+        c.create_text(tx, bb[3] + 4 * sc, text=short(sub, 80), anchor="nw", fill=mix(a, T["fg"], .75), width=tw,
+                      font=(FONT, -int(14 * sc)))
+        by = (h + cs) // 2 - int(36 * sc)
+        bx = tx
+        for tag, text, primary in (("h_play", "▶  Play now", True), ("h_radio", "◉  Start radio", False),
+                                   ("h_chill", "Chill mode", False)):
+            if tag == "h_radio" and it.get("kind") != "song":
+                continue
+            f_b = (HEAD, -int(13 * sc), "bold")
+            tmp = c.create_text(0, 0, text=text, font=f_b)
+            tb = c.bbox(tmp)
+            c.delete(tmp)
+            bw, bh = int(tb[2] - tb[0] + 34 * sc), int(36 * sc)
+            if primary:
+                im = pill_image(bw, bh, T["fg"])
+                fg = T["bg"]
+            else:
+                im = pill_image(bw, bh, mix(a, "#000000" if not T.get("light") else "#ffffff", .3),
+                                outline=mix(a, T["fg"], .25))
+                fg = T["fg"]
+            self._hero_imgs[tag] = ImageTk.PhotoImage(im)
+            c.create_image(bx, by, image=self._hero_imgs[tag], anchor="nw", tags=(tag,))
+            c.create_text(bx + bw / 2, by + bh / 2, text=text, fill=fg, font=f_b, tags=(tag,))
+            bx += bw + int(10 * sc)
 
     def _home_cols(self):
         w = self.pages["home"].winfo_width() / max(1.0, ctk.ScalingTracker.get_widget_scaling(self.main))
@@ -2647,23 +2980,69 @@ class App:
             w.destroy()
         n = self._home_n = self._home_cols()
         room = self.pages["home"].winfo_width() / max(1.0, ctk.ScalingTracker.get_widget_scaling(self.main)) - 60
-        for j, (title, params) in enumerate(self.home_data.get("moods", [])):
-            room -= len(title) * 7.5 + 44
+
+        def chip(title, cmd, on):
+            ctk.CTkButton(self.home_moods, text=title, height=32, corner_radius=16, width=0, font=self.f_bold,
+                          fg_color=T["fg"] if on else T["side"], text_color=T["bg"] if on else T["fg"],
+                          border_width=0 if on else 1, border_color=T["line"],
+                          hover_color=mix(T["fg"], T["bg"], .15) if on else T["hover"],
+                          command=cmd).pack(side="left", padx=(0, 8))
+        chip("All", lambda: self.open_mood(None, None), not self.home_mood)
+        room -= 70
+        for title, params in self.home_data.get("moods", []):
+            room -= len(title) * 7.5 + 46
             if room < 0:
                 break
-            on = self.home_mood and self.home_mood.get("title") == title
-            ctk.CTkButton(self.home_moods, text=title, height=32, corner_radius=16, width=0, font=self.f_small,
-                          fg_color=T["accent"] if on else T["card2"], text_color=T["on_accent"] if on else T["fg"],
-                          hover_color=mix(T["card2"], T["accent"], .25),
-                          command=lambda t=title, pr=params: self.open_mood(t, pr)).pack(side="left", padx=(0, 8))
+            chip(title, lambda t=title, pr=params: self.open_mood(t, pr),
+                 bool(self.home_mood and self.home_mood.get("title") == title))
         shelves = []
         if self.home_mood:
             shelves.append(self.home_mood)
+        data_shelves = list(self.home_data["shelves"])
+        # pick the song shelf for the spotlight + quick picks
+        song_shelf = None
+        for sh in data_shelves:
+            if "quick" in sh["title"].lower() and sum(1 for x in sh["items"] if x["kind"] == "song") >= 4:
+                song_shelf = sh
+                break
+        if not song_shelf:
+            song_shelf = next((sh for sh in data_shelves if sum(1 for x in sh["items"] if x["kind"] == "song") >= 4),
+                              None)
         recent = [dict(x) for x in self.s["history"][:n * 2]]
+        if not song_shelf and recent:
+            song_shelf = {"title": "Jump back in", "items": recent}
+            recent = []
+        if self.home_mood and self.home_mood["items"]:
+            self._set_hero(self.home_mood["items"][0], self.home_mood["items"], self.home_mood["title"])
+        elif song_shelf:
+            songs = [x for x in song_shelf["items"] if x["kind"] == "song"]
+            self._set_hero(songs[0], songs, song_shelf["title"])
+        else:
+            self._set_hero(None, [], "")
+        if song_shelf and not self.home_mood:
+            songs = [x for x in song_shelf["items"] if x["kind"] == "song"][:8]
+            head = ctk.CTkFrame(self.home_body, fg_color="transparent")
+            head.pack(fill="x", padx=8, pady=(22, 8))
+            ctk.CTkLabel(head, text=song_shelf["title"] if song_shelf["title"] != "Mixed for you" else "Quick picks",
+                         font=ctk.CTkFont(family=HEAD, size=20, weight="bold"), text_color=T["fg"]).pack(side="left")
+            ctk.CTkLabel(head, text="   " + (song_shelf.get("sub") or "Instant stream"), font=self.f_small,
+                         text_color=T["faint"]).pack(side="left", pady=(5, 0))
+            ctk.CTkButton(head, text="Play all  →", width=0, height=28, fg_color="transparent", hover_color=T["hover"],
+                          text_color=T["dim"], font=self.f_bold, corner_radius=8,
+                          command=lambda: self.home_activate(songs[0], songs)).pack(side="right")
+            grid = ctk.CTkFrame(self.home_body, fg_color="transparent")
+            grid.pack(fill="x", padx=8)
+            cols = 2 if n < 6 else 3
+            for k in range(cols):
+                grid.grid_columnconfigure(k, weight=1, uniform="qp")
+            for j, it in enumerate(songs[:cols * (4 if cols == 2 else 3)]):
+                self._qp_row(grid, it, songs).grid(row=j // cols, column=j % cols, sticky="ew", padx=(0, 10),
+                                                   pady=(0, 10))
+            data_shelves = [sh for sh in data_shelves if sh is not song_shelf]
         if recent:
             shelves.append({"title": "Jump back in", "sub": "Recently played", "items": recent})
-        shelves += self.home_data["shelves"]
-        if not shelves:
+        shelves += data_shelves
+        if not shelves and not song_shelf:
             msg = ("Couldn't reach YouTube Music: " + self.home_data["error"]) if self.home_data.get("error") else \
                 "Play a few songs and your mixes will show up here."
             ctk.CTkLabel(self.home_body, text=msg, font=self.f_body, text_color=T["dim"]).pack(anchor="w", padx=10,
@@ -2671,17 +3050,44 @@ class App:
             return
         for sh in shelves:
             head = ctk.CTkFrame(self.home_body, fg_color="transparent")
-            head.pack(fill="x", padx=8, pady=(18, 4))
-            ctk.CTkLabel(head, text=sh["title"], font=ctk.CTkFont(family=HEAD, size=21, weight="bold"),
+            head.pack(fill="x", padx=8, pady=(20, 4))
+            ctk.CTkLabel(head, text=sh["title"], font=ctk.CTkFont(family=HEAD, size=20, weight="bold"),
                          text_color=T["fg"], anchor="w").pack(side="left")
             if sh.get("sub"):
                 ctk.CTkLabel(head, text="   " + short(sh["sub"], 70), font=self.f_small, text_color=T["faint"],
-                             anchor="w").pack(side="left", pady=(6, 0))
+                             anchor="w").pack(side="left", pady=(5, 0))
             row = ctk.CTkFrame(self.home_body, fg_color="transparent")
             row.pack(fill="x")
             for j, it in enumerate(sh["items"][:n]):
                 self._home_card(row, it, sh["items"]).grid(row=0, column=j, padx=(0, 6), sticky="n")
         ctk.CTkFrame(self.home_body, fg_color="transparent", height=30).pack()
+
+    def _qp_row(self, master, it, group):
+        base = mix(T["bg"], T["fg"], .03)
+        f = ctk.CTkFrame(master, fg_color=base, corner_radius=14, border_width=1, border_color=T["line"], height=64)
+        f.pack_propagate(False)
+        cov = ctk.CTkLabel(f, text="", width=46, height=46, cursor="hand2")
+        cov.pack(side="left", padx=(9, 12))
+        self._set_cover(cov, it.get("thumb"), 46)
+        d = ctk.CTkLabel(f, text=it.get("dur") or "", font=self.f_num, text_color=T["faint"], width=40)
+        d.pack(side="right", padx=(4, 14))
+        tx = ctk.CTkFrame(f, fg_color="transparent")
+        tx.pack(side="left", fill="x", expand=True)
+        a = ctk.CTkLabel(tx, text=short(it.get("title"), 30 if self.s["panel_on"] or self._home_n < 5 else 40),
+                         font=self.f_bold, text_color=T["fg"], anchor="w",
+                         height=18)
+        a.pack(fill="x")
+        b = ctk.CTkLabel(tx, text=short(it.get("artist") or "", 40), font=self.f_small, text_color=T["dim"],
+                         anchor="w", height=16)
+        b.pack(fill="x")
+        hov = mix(T["bg"], T["fg"], .08)
+        for w in (f, cov, tx, a, b, d):
+            w.bind("<Enter>", lambda e=None: f.winfo_exists() and f.configure(fg_color=hov,
+                                                                              border_color=mix(T["line"], T["fg"], .2)))
+            w.bind("<Leave>", lambda e=None: f.winfo_exists() and f.configure(fg_color=base, border_color=T["line"]))
+            w.bind("<Button-1>", lambda e=None: self.home_activate(it, group))
+            w.bind("<Button-3>", lambda e: self.popup_menu(self._item_menu(0, it), e.x_root, e.y_root))
+        return f
 
     def _home_card(self, master, it, group):
         f = ctk.CTkFrame(master, fg_color="transparent", corner_radius=16, width=164)
@@ -2737,7 +3143,7 @@ class App:
         self.task(work, done)
 
     def open_mood(self, title, params):
-        if self.home_mood and self.home_mood.get("title") == title:
+        if title is None or (self.home_mood and self.home_mood.get("title") == title):
             self.home_mood = None
             self.render_home()
             return
@@ -2757,19 +3163,14 @@ class App:
         self.np.c.pack(fill="both", expand=True)
 
     def _page_search(self, f):
-        self.heading(f, "Search").pack(fill="x")
-        top = ctk.CTkFrame(f, fg_color="transparent")
-        top.pack(fill="x", pady=(8, 0))
-        self.search_entry = self.entry(top, "Search songs, artists, playlists…  or paste a YouTube link")
-        self.search_entry.pack(side="left", fill="x", expand=True)
-        self.search_entry.bind("<Return>", lambda e: self.do_search())
-        self.pill(top, "Search", self.do_search, primary=True, icon="search").pack(side="left", padx=(10, 0))
+        self.heading(f, "Search", "Type in the search bar at the top (Ctrl+K). Paste a YouTube link to open it.").pack(
+            fill="x")
         self.search_kind = self.segmented(f, ["Songs", "Videos", "Playlists", "Albums"], lambda v: self.do_search())
         self.search_kind.set("Songs")
         self.search_kind.pack(anchor="w", pady=(14, 12))
         self.search_list = ItemList(f, self, self._activate_item, menu=self._item_menu, extra_heading="TIME")
         self.search_list.pack(fill="both", expand=True)
-        self.search_list.message("Search for something to get started.  Tip: Ctrl+F jumps here.")
+        self.search_list.message("Search for something to get started.")
 
     def _page_collection(self, f):
         head = ctk.CTkFrame(f, fg_color="transparent")
@@ -3066,74 +3467,71 @@ class App:
 
     # ------------------------------------------------ player bar
     def _build_player(self):
-        p = self.player = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=0, height=100)
-        p.grid(row=1, column=0, columnspan=2, sticky="ew")
+        p = self.player = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=22, border_width=1,
+                                       border_color=T["line"], height=86)
+        p.grid(row=2, column=0, columnspan=3, sticky="ew", padx=12, pady=(6, 12))
         p.grid_propagate(False)
-        line = gradient(1600, 2, T["accent"], T["accent2"])
-        self._line_img = ctk.CTkImage(line, line, size=(4000, 2))
-        self._line = ctk.CTkLabel(p, text="", image=self._line_img, height=2)
-        p.grid_columnconfigure(0, weight=3, uniform="p")
-        p.grid_columnconfigure(1, weight=4, uniform="p")
-        p.grid_columnconfigure(2, weight=3, uniform="p")
-        p.grid_rowconfigure(0, weight=1)
+        p.pack_propagate(False)
 
         left = ctk.CTkFrame(p, fg_color="transparent")
-        left.place(x=18, rely=0.5, anchor="w")
-        self.cover = ctk.CTkLabel(left, text="", width=60, height=60, cursor="hand2")
+        left.place(x=14, rely=0.5, anchor="w")
+        self.cover = ctk.CTkLabel(left, text="", width=56, height=56, cursor="hand2")
         self.cover.pack(side="left")
         self.cover.bind("<Button-1>", lambda e: self.show("now"))
         tx = ctk.CTkFrame(left, fg_color="transparent")
-        tx.pack(side="left", padx=12)
-        self.now_title = ctk.CTkLabel(tx, text="Nothing playing", font=ctk.CTkFont(family=HEAD, size=15, weight="bold"),
+        tx.pack(side="left", padx=(12, 6))
+        self.now_title = ctk.CTkLabel(tx, text="Nothing playing", font=ctk.CTkFont(family=HEAD, size=14, weight="bold"),
                                       text_color=T["fg"], anchor="w", height=20, cursor="hand2")
         self.now_title.pack(anchor="w")
         self.now_title.bind("<Button-1>", lambda e: self.show("now"))
         self.now_artist = ctk.CTkLabel(tx, text="Pick a song to start", font=self.f_small, text_color=T["dim"],
                                        anchor="w", height=18)
         self.now_artist.pack(anchor="w")
-        self.btn_like = self.icon_btn(left, "heart", self.toggle_like, size=16, box=32)
+        self.btn_like = self.icon_btn(left, "heart", self.toggle_like, size=17, box=34)
         self.btn_like.pack(side="left")
 
         mid = ctk.CTkFrame(p, fg_color="transparent")
-        mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.4)
+        mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.38)
         ctl = ctk.CTkFrame(mid, fg_color="transparent")
         ctl.pack()
-        self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=18)
-        self.btn_shuffle.pack(side="left", padx=4)
-        self.icon_btn(ctl, "prev", self.prev, size=20, color=T["fg"]).pack(side="left", padx=2)
+        self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=17, box=34)
+        self.btn_shuffle.pack(side="left", padx=6)
+        self.icon_btn(ctl, "prev", self.prev, size=18, color=T["fg"], box=34).pack(side="left", padx=4)
         self.btn_play = ctk.CTkLabel(ctl, text="", cursor="hand2")
-        self.btn_play.pack(side="left", padx=0)
+        self.btn_play.pack(side="left", padx=6)
         self.btn_play.bind("<Button-1>", lambda e: self.toggle())
-        self.icon_btn(ctl, "next", self.next, size=20, color=T["fg"]).pack(side="left", padx=2)
-        self.btn_repeat = self.icon_btn(ctl, "repeat", self.cycle_repeat, size=18)
-        self.btn_repeat.pack(side="left", padx=4)
+        self.icon_btn(ctl, "next", self.next, size=18, color=T["fg"], box=34).pack(side="left", padx=4)
+        self.btn_repeat = self.icon_btn(ctl, "repeat", self.cycle_repeat, size=17, box=34)
+        self.btn_repeat.pack(side="left", padx=6)
         prog = ctk.CTkFrame(mid, fg_color="transparent")
-        prog.pack(fill="x", pady=(0, 6))
-        self.t_pos = ctk.CTkLabel(prog, text="0:00", font=self.f_num, text_color=T["dim"], width=46, anchor="e")
+        prog.pack(fill="x", pady=(2, 0))
+        self.t_pos = ctk.CTkLabel(prog, text="0:00", font=self.f_num, text_color=T["dim"], width=42, anchor="e")
         self.t_pos.pack(side="left")
-        self.seek = self.slider(prog, 0, 1, self._seek_changed, height=14, button_length=0)
+        self.seek = ctk.CTkSlider(prog, from_=0, to=1, command=self._seek_changed, height=12, progress_color=T["fg"],
+                                  fg_color=mix(T["side"], T["fg"], .14), button_color=T["fg"],
+                                  button_hover_color=T["accent"], button_length=0)
         self.seek.set(0)
         self.seek.pack(side="left", fill="x", expand=True, padx=8)
-        self.t_dur = ctk.CTkLabel(prog, text="0:00", font=self.f_num, text_color=T["dim"], width=46, anchor="w")
+        self.t_dur = ctk.CTkLabel(prog, text="0:00", font=self.f_num, text_color=T["dim"], width=42, anchor="w")
         self.t_dur.pack(side="left")
 
         right = ctk.CTkFrame(p, fg_color="transparent")
-        right.place(relx=1.0, x=-14, rely=0.5, anchor="e")
+        right.place(relx=1.0, x=-16, rely=0.5, anchor="e")
         self.btn_lyr = self.icon_btn(right, "lyrics", lambda: self.show("lyrics" if self.page != "lyrics" else "now"),
-                                     size=18)
+                                     size=17, box=34)
         self.btn_lyr.pack(side="left")
-        self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=18)
-        self.btn_mute.pack(side="left", padx=(6, 0))
-        self.vol = self.slider(right, 0, 100, self._vol_changed, width=96, height=14)
-        self.vol.set(self.s["volume"])
-        self.vol.pack(side="left", padx=(0, 6))
-        self.btn_ov = self.icon_btn(right, "overlay", self.toggle_overlay, size=18)  # (kept for state; in the sidebar)
-        self.btn_sleep = self.icon_btn(right, "moon", self.sleep_menu, size=17)
+        self.icon_btn(right, "eq", lambda: self.show("eq"), size=17, box=34).pack(side="left")
+        self.icon_btn(right, "queue", lambda: self.show("queue"), size=17, box=34).pack(side="left")
+        self.btn_sleep = self.icon_btn(right, "moon", self.sleep_menu, size=16, box=34)
         self.btn_sleep.pack(side="left")
-        self.icon_btn(right, "chill", self.toggle_chill, size=18).pack(side="left")
+        self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=17, box=34)
+        self.btn_mute.pack(side="left", padx=(8, 0))
+        self.vol = ctk.CTkSlider(right, from_=0, to=100, command=self._vol_changed, width=96, height=14,
+                                 progress_color=T["fg"], fg_color=mix(T["side"], T["fg"], .14), button_color=T["fg"],
+                                 button_hover_color=T["accent"])
+        self.vol.set(self.s["volume"])
+        self.vol.pack(side="left", padx=(0, 4))
         self._sync_sleep_btn()
-        self._line.place(x=0, y=0, relwidth=1)
-        self._line.lift()
         self._play_icon = None
         self._set_play_icon("play")
         self._sync_mode_buttons()
@@ -3142,7 +3540,11 @@ class App:
     def _set_play_icon(self, name):
         if self._play_icon != name:
             self._play_icon = name
-            self.btn_play.configure(image=self.round_play_img(name, 44))
+            key = ("barplay", name, T["fg"])
+            if key not in self.ic:
+                im, tot = glow_button(name, 42, T["fg"], T["fg"], T["bg"], glow=False)
+                self.ic[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(tot, tot))
+            self.btn_play.configure(image=self.ic[key])
         if self.overlay:
             self.overlay.set_playing(name == "pause")
         if self.chill and getattr(self, "_chill_play", None) != name:
@@ -3164,6 +3566,7 @@ class App:
 
         r.bind_all("<space>", space)
         r.bind_all("<Control-f>", lambda e: self._focus_search())
+        r.bind_all("<Control-k>", lambda e: self._focus_search())
         r.bind_all("<Control-l>", lambda e: (self.show("library"), self.link_entry.focus_set()))
         r.bind_all("<Control-Right>", lambda e: None if typing(e) else self.next())
         r.bind_all("<Control-Left>", lambda e: None if typing(e) else self.prev())
@@ -3173,7 +3576,6 @@ class App:
         r.bind_all("<F11>", lambda e: self.toggle_chill())
 
     def _focus_search(self):
-        self.show("search")
         self.search_entry.focus_set()
         self.search_entry.select_range(0, "end")
 
@@ -3393,6 +3795,7 @@ class App:
         self.s["saved"].insert(0, {k: item.get(k) for k in ("kind", "id", "title", "artist", "dur", "thumb")})
         self.save_settings()
         self.toast(f"Saved “{short(item.get('title'), 40)}” to Library")
+        self._refresh_pins()
         self._sync_save_btn()
         if self.page == "library":
             self.refresh_library()
@@ -3409,6 +3812,7 @@ class App:
         self.s["saved"] = [x for x in self.s["saved"] if not (x["kind"] == item["kind"] and x["id"] == item["id"])]
         self.save_settings()
         self.toast("Removed from library")
+        self._refresh_pins()
         self._sync_save_btn()
         if self.page == "library":
             self.refresh_library()
@@ -3508,7 +3912,9 @@ class App:
 
     # ------------------------------------------------ account
     def refresh_account_badge(self):
-        self.acct_badge.configure(text="●  Account connected" if self.authed else "○  Not signed in",
+        small = self.s["sidebar_small"]
+        self.acct_badge.configure(text=("●" if self.authed else "○") if small else
+                                  ("●  Account connected" if self.authed else "○  Not signed in"),
                                   text_color=T["accent"] if self.authed else T["faint"])
 
     def refresh_account(self):
@@ -3626,6 +4032,7 @@ class App:
 
     def _eq_toggle(self):
         self.s["eq_enabled"] = bool(self.eq_switch.get())
+        self._sync_nav()
         self.eqc._draw_curve()
         self.apply_eq()
 
@@ -3713,7 +4120,7 @@ class App:
             d = self.target[i] - self.levels[i]
             self.levels[i] += d * (0.55 if d > 0 else 0.18)
         try:
-            if self.page == "now" and self.root.state() == "normal":
+            if self.page == "now" and self.root.state() not in ("withdrawn", "iconic"):
                 self.np.set_levels(self.levels)
             if self.page == "eq":
                 self.eqc.set_spectrum(self.levels)
@@ -3763,6 +4170,7 @@ class App:
         else:
             self.queue.append(dict(item))
         self.toast("Playing next" if nxt else "Added to queue")
+        self.refresh_panel()
         self._prefetch()
         if self.index < 0:
             self.play_index(len(self.queue) - 1)
@@ -3819,6 +4227,7 @@ class App:
             self.overlay.refresh()
         self._load_np_cover(t)
         self._load_lyrics(t)
+        self.refresh_panel()
         if self.chill:
             self.chill.layout()
 
@@ -3898,17 +4307,17 @@ class App:
             if not self._lyr_visible():
                 self._lyr_on = False
                 if self.overlay:
-                    self.overlay.set_line(None)
+                    self.overlay.set_lines(None)
                 return
-            line = self.lyr.current_line()
             if self.page == "lyrics":
                 self.lyr.tick()
-            elif self.page == "now":
-                self.np.set_line(line)
+            around = self.lyr.lines_around()
+            if self.page == "now":
+                self.np.set_lines(around)
             if self.overlay:
-                self.overlay.set_line(line if self.s["overlay_lyrics"] else None)
+                self.overlay.set_lines(around if self.s["overlay_lyrics"] else None)
             if self.chill:
-                self.chill.set_lyrics(self.lyr.lines_around())
+                self.chill.set_lyrics(around)
         except tk.TclError:
             pass
         self.root.after(50, self._lyr_tick)
@@ -3992,6 +4401,7 @@ class App:
                 return
             new = [t for t in tracks if t["id"] not in have]
             self.queue.extend(new)
+            self.refresh_panel()
             self._prefetch()
             if self.page == "queue":
                 self.refresh_queue()
@@ -4406,7 +4816,8 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "eq_crossfeed": False, "eq_custom": {}, "theme": "Neon", "visualizer": True,
             "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "home",
             "overlay_lyrics": True, "history": [], "chill_view": "cover", "chill_idle": 0,
-            "awake_playing": False, "clock_24h": True, "notify_track": False,
+            "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
+            "panel_on": False,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -4414,6 +4825,12 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
 def apply_theme_globals(name):
     T.clear()
     T.update(THEMES.get(name, THEMES["Neon"]))
+    T["name"] = name if name in THEMES else "Neon"
+    if T.get("light"):
+        T["shell"] = mix(T["bg"], "#c3c9d4", .45)
+    else:
+        T["shell"] = mix(T["bg"], "#000000", .55)
+    T["line"] = mix(T["bg"], T["fg"], .09)
     ctk.set_appearance_mode("light" if T.get("light") else "dark")
 
 
@@ -4615,6 +5032,16 @@ def make_root(theme):
             pass
     apply_theme_globals(theme)
     root = ctk.CTk()
+    global HEAD
+    try:
+        import tkinter.font as tkfont
+        fams = set(tkfont.families(root))
+        for f in ("Segoe UI", "Inter", "SF Pro Display", "Helvetica Neue"):
+            if f in fams:
+                HEAD = f
+                break
+    except Exception:
+        pass
     root.report_callback_exception = lambda *exc: log("UI error:\n" + "".join(traceback.format_exception(*exc)))
     return root
 
