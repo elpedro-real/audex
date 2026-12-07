@@ -386,20 +386,16 @@ def glow_button(name, size, c1, c2, icon_color, glow=True, scale=2):
 
 
 def app_icon(size=256, c1="#00e5ff", c2="#a855ff"):
-    """Round app logo: a glossy gradient disc with a white waveform. Small sizes get fewer, thicker bars."""
+    """Round app logo: a glossy gradient disc with a white waveform. Small sizes get fewer, thicker bars.
+    The colour is filled under the transparent corners too, so shrinking never pulls a dark rim into the edge."""
     S = max(size, 64) * 4
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    disc = gradient(S, S, c1, c2).rotate(-45, resample=Image.BICUBIC, expand=False).resize((S, S))
-    # soft light from the top-left, slight shade bottom-right
+    disc = gradient(S, S, c1, c2).rotate(-45, resample=Image.BICUBIC, expand=False, fillcolor=mix(c1, c2, .5))
     shade = Image.new("L", (S, S), 0)
     ImageDraw.Draw(shade).ellipse([-S * .25, -S * .35, S * .85, S * .6], fill=70)
     shade = shade.filter(ImageFilter.GaussianBlur(S // 10))
     disc = Image.composite(Image.new("RGB", (S, S), "#ffffff"), disc.convert("RGB"),
                            shade.point(lambda v: int(v * .55)))
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).ellipse([0, 0, S - 1, S - 1], fill=255)
-    im.paste(disc, (0, 0), mask)
-    d = ImageDraw.Draw(im)
+    d = ImageDraw.Draw(disc)
     heights = (.30, .52, .30) if size <= 32 else (.20, .38, .56, .38, .20)
     bw = S * (.11 if size <= 32 else .07)
     gap = S * (.06 if size <= 32 else .045)
@@ -408,7 +404,13 @@ def app_icon(size=256, c1="#00e5ff", c2="#a855ff"):
     for h in heights:
         d.rounded_rectangle([x, S * (.5 - h / 2), x + bw, S * (.5 + h / 2)], radius=bw / 2, fill="white")
         x += bw + gap
-    return im.resize((size, size), Image.LANCZOS)
+    inset = S * .015
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).ellipse([inset, inset, S - 1 - inset, S - 1 - inset], fill=255)
+    rgb = disc.resize((size, size), Image.LANCZOS)
+    alpha = mask.resize((size, size), Image.BOX)  # box filter: a clean round edge, no ringing
+    rgb.putalpha(alpha)
+    return rgb
 
 
 def write_ico(path, c1="#00e5ff", c2="#a855ff"):
@@ -2790,11 +2792,11 @@ class App:
 
     def _set_window_icon(self):
         try:
-            ico = app_icon(256, T["accent"], T["accent2"])
+            ico = app_icon(256)
             if IS_WIN:
-                path = os.path.join(DATA_DIR, f"logo2-{self.s['theme']}.ico")
+                path = os.path.join(DATA_DIR, "logo3.ico")
                 if not os.path.exists(path):
-                    write_ico(path, T["accent"], T["accent2"])
+                    write_ico(path)
                 self.root.iconbitmap(path)
             else:
                 self._icon_photo = ImageTk.PhotoImage(ico.resize((64, 64)))
@@ -2935,7 +2937,7 @@ class App:
         left = ctk.CTkFrame(tb, fg_color="transparent")
         left.place(x=0, rely=0.5, anchor="w")
         self.icon_btn(left, "sidebar", self.toggle_sidebar, size=18, box=34).pack(side="left", padx=(2, 10))
-        li = app_icon(96, T["accent"], T["accent2"])
+        li = app_icon(96)
         ctk.CTkLabel(left, text="", image=ctk.CTkImage(li, li, size=(30, 30))).pack(side="left")
         ctk.CTkLabel(left, text="YTM LITE", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
                      text_color=T["fg"]).pack(side="left", padx=(10, 8))
@@ -4009,7 +4011,7 @@ class App:
         ctk.CTkFrame(foot, fg_color=T["line"], height=1).pack(fill="x", padx=4, pady=(0, 18))
         row = ctk.CTkFrame(foot, fg_color="transparent")
         row.pack()
-        ctk.CTkLabel(row, text="", image=ctk.CTkImage(app_icon(64, T["accent"], T["accent2"]), size=(26, 26))).pack(
+        ctk.CTkLabel(row, text="", image=ctk.CTkImage(app_icon(64), size=(26, 26))).pack(
             side="left", padx=(0, 10))
         ctk.CTkLabel(row, text=APP, font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
                      text_color=T["fg"]).pack(side="left")
@@ -4299,7 +4301,37 @@ class App:
             return {"kind": "playlist", "id": cid, "title": "Mix", "artist": "YouTube Music",
                     "dur": f"{len(tracks)} songs", "thumb": thumb, "sub": f"Mix · {len(tracks)} songs",
                     "tracks": tracks}
-        p = yt.get_playlist(cid, limit=1000)
+        if cid == "LM":
+            p = None
+            for how in ("liked", "library", "watch"):
+                try:
+                    if how == "liked":
+                        p = yt.get_liked_songs(limit=2000)
+                    elif how == "library":
+                        # the "Songs" tab of the library is the liked-music list
+                        p = {"tracks": yt.get_library_songs(limit=2000), "title": "Liked songs"}
+                    else:
+                        wp = yt.get_watch_playlist(playlistId="LM", limit=500)
+                        p = {"tracks": wp.get("tracks") or [], "title": "Liked songs"}
+                    if p and p.get("tracks"):
+                        if how != "liked":
+                            log(f"liked songs loaded via {how}")
+                        break
+                except Exception:
+                    log(f"liked songs ({how}) failed\n" + traceback.format_exc()[-1500:])
+                p = None
+            if not p:
+                local = [dict(x) for x in self.s["saved"] if x.get("kind") == "song"]
+                why = "Couldn't load Liked songs from YouTube Music" if os.path.exists(AUTH_FILE) else \
+                    "Connect your account in Settings to see your YouTube Music likes"
+                if not local:
+                    raise RuntimeError(why)
+                self.ui.put(("call", lambda: self.toast(why + " - showing songs liked in YTM Lite", 6000)))
+                return {"kind": "playlist", "id": cid, "title": "Liked songs", "artist": "Liked in YTM Lite",
+                        "dur": f"{len(local)} songs", "thumb": local[0].get("thumb"),
+                        "sub": f"{len(local)} songs you liked in YTM Lite", "tracks": local}
+        else:
+            p = yt.get_playlist(cid, limit=1000)
         thumb = pick_thumb(p.get("thumbnails"), 300)
         tracks = [t for t in (track_from(x, thumb) for x in p.get("tracks", [])) if t]
         author = p.get("author")
@@ -4845,11 +4877,16 @@ class App:
         if not t:
             return
         it = dict(t, kind="song")
-        if self.is_saved(it):
-            self.unsave_item(it)
-        else:
+        liked = not self.is_saved(it)
+        if liked:
             self.save_item(it)
+        else:
+            self.unsave_item(it)
         self._sync_like()
+        if os.path.exists(AUTH_FILE):  # keep your YouTube Music likes in step
+            vid = t["id"]
+            self.task(lambda: self.yt().rate_song(vid, "LIKE" if liked else "INDIFFERENT"),
+                      fail=lambda m: log("rate_song failed: " + m))
 
     # ------------------------------------------------ lyrics
     def _load_lyrics(self, t):
@@ -5333,7 +5370,7 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda i, it: post(("call", self.quit))))
         try:
-            self.tray = pystray.Icon("ytmlite", app_icon(64, T["accent"], T["accent2"]), APP, menu)
+            self.tray = pystray.Icon("ytmlite", app_icon(64), APP, menu)
             threading.Thread(target=self.tray.run, daemon=True).start()
         except Exception:
             log("tray failed\n" + traceback.format_exc())

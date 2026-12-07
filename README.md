@@ -4,6 +4,8 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **Liked songs** load again (with fallbacks if YouTube changes the page), and the ♥ button now likes the song on your YouTube Music account too when you're signed in.
+- **Logo**: crisp round edges at every size (no dark rim), and the same colourful logo in the taskbar and tray whatever the theme.
 - **Karaoke lyrics**: the word being sung lights up as the line plays, and lines fade smoothly as they pass (Lyrics page and Chill mode).
 - **Fixed**: the song timeline could show as full (e.g. after switching themes) or use a wrong length reported early in a stream.
 - **Fixed**: covers in long playlists (and on Home) could disappear after a while.
