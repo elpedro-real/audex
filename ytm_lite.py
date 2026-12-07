@@ -726,6 +726,7 @@ class Engine(threading.Thread):
                 pos = m.get("time-pos")
                 self.out.put(("status", {"pos": pos, "dur": m.get("duration"),
                                          "paused": bool(m.get("pause")), "idle": idle,
+                                         "buffering": bool(m.get("paused-for-cache")),
                                          "loading": self.state == "loading" or (not idle and pos is None)}))
         except (OSError, ConnectionError) as e:
             if self.running:
@@ -1132,10 +1133,15 @@ def lrclib_lyrics(track):
             data = hits[0] if hits else None
     if not data:
         return None
-    if data.get("syncedLyrics"):
+    same_version = not dur or not data.get("duration") or abs(float(data["duration"]) - dur) <= 3
+    if data.get("syncedLyrics") and same_version:
         lines = parse_lrc(data["syncedLyrics"])
         if lines:
             return {"synced": True, "lines": lines, "source": "Lyrics from LRCLIB"}
+    if data.get("syncedLyrics") and not data.get("plainLyrics"):
+        lines = parse_lrc(data["syncedLyrics"])
+        if lines:  # timed for another version (remix / sped up / longer intro): show it, but don't follow it
+            return {"synced": False, "lines": [(None, x) for _, x in lines], "source": "Lyrics from LRCLIB"}
     if data.get("plainLyrics"):
         return {"synced": False, "lines": [(None, x) for x in data["plainLyrics"].splitlines()],
                 "source": "Lyrics from LRCLIB"}
@@ -1153,8 +1159,10 @@ def fetch_lyrics(yt, track):
             if ly and ly.get("lyrics"):
                 src = (ly.get("source") or "").replace("Source:", "Lyrics from").strip()
                 if ly.get("hasTimestamps"):
-                    res = {"synced": True, "lines": [(x.start_time / 1000.0, x.text) for x in ly["lyrics"]],
-                           "source": src}
+                    lines = [(x.start_time / 1000.0, x.text) for x in ly["lyrics"]]
+                    dur = _secs(track.get("dur"))
+                    ok = not dur or not lines or lines[-1][0] <= dur + 2
+                    res = {"synced": ok, "lines": lines if ok else [(None, t) for _, t in lines], "source": src}
                 else:
                     res = {"synced": False, "lines": [(None, x) for x in ly["lyrics"].splitlines()], "source": src}
     except Exception:
@@ -1422,7 +1430,7 @@ class Thumbs:
             ph = ImageTk.PhotoImage(im)
         except tk.TclError:
             return
-        if len(self.cache) > 400:
+        if len(self.cache) > 900:
             self.cache.pop(next(iter(self.cache)))
         self.cache[key] = ph
         for cb in cbs:
@@ -1471,11 +1479,22 @@ class ItemList(ctk.CTkFrame):
         t = self.tree
         t.delete(*t.get_children())
         ph0 = self.app.list_placeholder(self.px)
+        refs = self._refs = [ph0]
+
+        def got(im, iid):
+            if gen == self.gen:
+                refs.append(im)
+                try:
+                    t.item(iid, image=im)
+                except tk.TclError:
+                    pass
         for i, it in enumerate(self.items):
             ph = None
             url = it.get("thumb")
             if url:
-                ph = self.app.thumbs.get(url, self.px, lambda im, iid=str(i): gen == self.gen and t.item(iid, image=im))
+                ph = self.app.thumbs.get(url, self.px, lambda im, iid=str(i): got(im, iid))
+                if ph:
+                    refs.append(ph)
             title = ("▶  " if i == cur else "") + (it.get("title") or "")
             extra = it.get("dur", "") if it.get("kind", "song") == "song" else (it.get("dur") or it["kind"].title())
             t.insert("", "end", iid=str(i), image=ph or ph0, tags=("cur",) if i == cur else (),
@@ -1838,6 +1857,14 @@ class LyricsView:
         self.c.bind("<Button-4>", lambda e: self._wheel(1))
         self.c.bind("<Button-5>", lambda e: self._wheel(-1))
         self.c.tag_bind("line", "<Button-1>", self._click)
+        # "earlier" = show lines sooner (lyrics lag the song); "later" = hold them back
+        self.c.tag_bind("sync_early", "<Button-1>", lambda e: app.lyr_nudge(0.5))
+        self.c.tag_bind("sync_late", "<Button-1>", lambda e: app.lyr_nudge(-0.5))
+        self.c.tag_bind("sync_mid", "<Button-1>", lambda e: app.lyr_nudge(-app.s["lyr_offsets"].get(
+            (app.current() or {}).get("id"), 0.0)))
+        for tg in ("sync_early", "sync_late", "sync_mid"):
+            self.c.tag_bind(tg, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
+            self.c.tag_bind(tg, "<Leave>", lambda e: self.c.configure(cursor=""))
         self.c.tag_bind("line", "<Enter>", lambda e: self.c.configure(cursor="hand2") if self._synced() else None)
         self.c.tag_bind("line", "<Leave>", lambda e: self.c.configure(cursor=""))
 
@@ -1895,6 +1922,8 @@ class LyricsView:
                       text=("LYRICS  ·  " + short(f"{t['title']} — {t.get('artist', '')}", 70).upper()) if t else "LYRICS")
         self.ys = []
         self.offset = 0.0
+        self._hdr_w, self._hdr_pad = w, pad
+        self.draw_sync()
         if self.state != "ok" or not self.data or not self.data.get("lines"):
             msg = {"empty": "Lyrics show up here when a song is playing.",
                    "loading": "Loading lyrics…",
@@ -1920,6 +1949,26 @@ class LyricsView:
         self.cur = -2
         self.tick(force=True)
 
+    def draw_sync(self):
+        """'Lyrics early / late' nudge buttons, only for synced lyrics."""
+        c, sc = self.c, self.sc
+        c.delete("sync")
+        if self.state != "ok" or not self.data or not self._synced():
+            return
+        t = self.app.current()
+        off = self.app.s["lyr_offsets"].get(t["id"], 0.0) if t else 0.0
+        _, cur_c, past_c, _ = self._palette()
+        x = self._hdr_w - self._hdr_pad
+        y = int(34 * sc)
+        f = (HEAD, -int(12 * sc), "bold")
+        for tag, text in (("sync_late", "LATER ›"), ("sync_mid", f"SYNC {off:+.1f}s" if off else "SYNC"),
+                          ("sync_early", "‹ EARLIER")):
+            tid = c.create_text(x, y, text=text, anchor="e", fill=cur_c if tag != "sync_mid" else past_c, font=f,
+                                tags=("sync", "hdr", tag))
+            bb = c.bbox(tid)
+            x = bb[0] - int(16 * sc)
+        c.tag_raise("sync")
+
     def _line_at(self, pos):
         lines = self.data["lines"]
         i = -1
@@ -1936,7 +1985,7 @@ class LyricsView:
         h = max(200, self.c.winfo_height())
         if not self._synced():
             return
-        i = self._line_at(self.app.est_pos() + 0.2)
+        i = self._line_at(self.app.lyr_pos())
         if i != self.cur or force:
             cur_c, past_c, fut_c = self.cols
             for k in range(len(self.ys)):
@@ -1978,7 +2027,7 @@ class LyricsView:
         if self.state != "ok" or not self._synced():
             return None
         lines = self.data["lines"]
-        i = self._line_at(self.app.est_pos() + 0.2)
+        i = self._line_at(self.app.lyr_pos())
 
         def txt(k):
             return (lines[k][1].strip() or "♪") if 0 <= k < len(lines) else ""
@@ -1987,7 +2036,7 @@ class LyricsView:
     def current_line(self):
         if self.state != "ok" or not self._synced():
             return None
-        i = self._line_at(self.app.est_pos() + 0.2)
+        i = self._line_at(self.app.lyr_pos())
         if i < 0:
             return None
         return self.data["lines"][i][1].strip() or "♪"
@@ -3052,9 +3101,10 @@ class App:
             im = Image.new("RGB", (w * S, h * S), T["bg"])
             ImageDraw.Draw(im).rounded_rectangle([0, 0, w * S - 1, h * S - 1], radius=r * S, fill=fill,
                                                  outline=outline, width=S if outline else 0)
-            if len(cache) > 200:
+            if len(cache) > 300:
                 cache.clear()
             cache[key] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS))
+        self._H.setdefault("refs", []).append(cache[key])
         return cache[key]
 
     def _hc_button(self, x, y, text, cb, primary=False, anchor="nw", icon=None, h=None, size=13):
@@ -3120,12 +3170,15 @@ class App:
         c = self.hc
         rad = px // 2 if circle else max(6, px // 9)
         key = (url, px, circle)
+        refs = self._H.setdefault("refs", [])
         if url and key in cache:
+            refs.append(cache[key])
             c.itemconfigure(item, image=cache[key])
             return
         pkey = ("ph", px, circle, T.get("name"))
         if pkey not in cache:
             cache[pkey] = ImageTk.PhotoImage(rounded(placeholder_cover(px).convert("RGB"), rad))
+        refs.append(cache[pkey])
         c.itemconfigure(item, image=cache[pkey])
         if not url:
             return
@@ -3147,12 +3200,14 @@ class App:
 
         def done(im):
             if key not in cache:
-                if len(cache) > 400:
-                    for k in list(cache)[:80]:
-                        cache.pop(k, None)
+                if len(cache) > 700:
+                    for k in list(cache)[:100]:
+                        if k[0] != "ph":
+                            cache.pop(k, None)
                 cache[key] = ImageTk.PhotoImage(im)
             if self._hc_gen == gen:
                 try:
+                    self._H.setdefault("refs", []).append(cache[key])
                     c.itemconfigure(item, image=cache[key])
                 except tk.TclError:
                     pass
@@ -3973,6 +4028,8 @@ class App:
         r.bind_all("<Control-Down>", lambda e: self._vol_step(-5))
         r.bind_all("<Control-m>", lambda e: self.toggle_overlay())
         r.bind_all("<F11>", lambda e: self.toggle_chill())
+        r.bind_all("<bracketleft>", lambda e: None if typing(e) else self.lyr_nudge(-0.5))
+        r.bind_all("<bracketright>", lambda e: None if typing(e) else self.lyr_nudge(0.5))
 
     def _focus_search(self):
         self.search_entry.focus_set()
@@ -4599,6 +4656,7 @@ class App:
         self._start_track(t["id"])
         self.pos, self.dur = 0, 0
         self._pos_at = (0.0, time.time())
+        self._clock_runs = False
         if self.s["notify_track"] and self.tray and self.root.focus_displayof() is None:
             try:
                 self.tray.notify(t.get("artist") or " ", short(t["title"], 60))
@@ -4690,7 +4748,35 @@ class App:
         if self.demo_pos is not None:
             return self.demo_pos[0] + time.time() - self.demo_pos[1]
         p, t0 = self._pos_at
-        return p + (time.time() - t0 if self.playing else 0.0)
+        if not (self.playing and getattr(self, "_clock_runs", False)):
+            return p
+        return p + min(1.0, time.time() - t0)  # mpv reports every 0.4 s; never run ahead of it
+
+    def lyr_pos(self):
+        """Song position for lyrics, with this song's manual sync offset."""
+        t = self.current()
+        off = self.s["lyr_offsets"].get(t["id"], 0.0) if t else 0.0
+        return self.est_pos() + 0.15 + off
+
+    def lyr_nudge(self, d):
+        t = self.current()
+        if not t:
+            return
+        offs = self.s["lyr_offsets"]
+        v = round(offs.get(t["id"], 0.0) + d, 2)
+        if abs(v) < 0.01:
+            offs.pop(t["id"], None)
+        else:
+            offs[t["id"]] = v
+        while len(offs) > 300:
+            offs.pop(next(iter(offs)))
+        self.save_settings()
+        self.toast(f"Lyrics timing {v:+.1f}s" + ("  (later)" if v < 0 else "  (earlier)" if v > 0 else ""), 1500)
+        self.lyr.tick(force=True)
+        try:
+            self.lyr.draw_sync()
+        except tk.TclError:
+            pass
 
     def seek_to(self, sec):
         self.engine.send("seek", float(sec))
@@ -4961,6 +5047,15 @@ class App:
             keep_awake(want)
 
     def _idle_check(self):
+        if IS_WIN:  # diagnostics: Windows stops drawing images/text when a process runs out of GDI handles
+            try:
+                import ctypes
+                k = ctypes.windll.kernel32.GetCurrentProcess()
+                gdi, user = (ctypes.windll.user32.GetGuiResources(k, 0), ctypes.windll.user32.GetGuiResources(k, 1))
+                if gdi > 2500 or user > 2500:
+                    log(f"handles: gdi={gdi} user={user}")
+            except Exception:
+                pass
         try:
             mins = self.s["chill_idle"]
             if mins and self.playing and not self.chill and idle_seconds() >= mins * 60:
@@ -5201,6 +5296,7 @@ class App:
         self.pos = s["pos"] or 0
         if s["pos"] is not None and time.time() > self.seek_hold:
             self._pos_at = (self.pos, time.time())
+        self._clock_runs = s["pos"] is not None and not (s["paused"] or s["idle"] or s.get("buffering"))
         dur = s["dur"] or 0
         if dur and dur != self.dur:
             self.dur = dur
@@ -5230,7 +5326,7 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "home",
             "overlay_lyrics": True, "history": [], "chill_view": "cover", "chill_idle": 0,
             "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
-            "panel_on": False,
+            "panel_on": False, "lyr_offsets": {},
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -5267,6 +5363,8 @@ def load_settings():
             s[key] = dflt
     if not isinstance(s.get("eq_custom"), dict):
         s["eq_custom"] = {}
+    if not isinstance(s.get("lyr_offsets"), dict):
+        s["lyr_offsets"] = {}
     s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
     s["history"] = [x for x in s.get("history") or [] if isinstance(x, dict) and x.get("id")][:60]
     if s.get("chill_idle") not in (0, 2, 5, 10, 15, 30):
@@ -5417,6 +5515,17 @@ def unpack_tools():
                 f.write(stamp)
     except Exception:
         log("unpacking tools failed\n" + traceback.format_exc())
+
+
+def gui_handles():
+    if not IS_WIN:
+        return "n/a"
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32.GetCurrentProcess()
+        return f"gdi={ctypes.windll.user32.GetGuiResources(k, 0)} user={ctypes.windll.user32.GetGuiResources(k, 1)}"
+    except Exception as e:
+        return repr(e)
 
 
 def update_bundled_ytdlp():
@@ -5630,6 +5739,7 @@ def screenshot_tour(outdir):
         (2000, lambda: shot("theme-aurora")),
         (100, lambda: (app.apply_preset("Flat"), app.apply_theme("Neon"))),
         (100, app.toggle_overlay),
+        (100, lambda: log("handles after tour: " + gui_handles())),
         (500, app.quit),
     ]
 

@@ -4,6 +4,8 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **Fixed**: covers in long playlists (and on Home) could disappear after a while.
+- **Lyrics timing**: lyrics no longer run ahead while a song is loading or buffering, lyrics timed for a different version of a song (remix, sped up, longer intro) are shown without following along, and you can nudge the timing per song with **‹ Earlier / Later ›** on the Lyrics page or the **[** and **]** keys.
 - **No more smearing on Home**: the whole Home page is now drawn as one picture, so fast scrolling stays clean.
 - **Songs start faster**: stream lookups run inside the app on warm workers (no yt-dlp start-up per song), the song you click jumps the queue, and songs are looked up in the background as soon as you hover them.
 - **Cleaner visualizer everywhere**: smooth rounded bars mirrored from the centre, auto-gain so they use their full height, softer reflection; Chill mode's bars take their colour from the backdrop.
