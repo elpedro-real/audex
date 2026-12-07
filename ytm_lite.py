@@ -385,15 +385,35 @@ def glow_button(name, size, c1, c2, icon_color, glow=True, scale=2):
 
 
 def app_icon(size=256, c1="#00e5ff", c2="#a855ff"):
-    S = size * 4
-    base = gradient(S, S, c1, c2).rotate(-45, resample=Image.BICUBIC)
-    im = rounded(base, int(S * .24))
+    """Round app logo: a glossy gradient disc with a white waveform. Small sizes get fewer, thicker bars."""
+    S = max(size, 64) * 4
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    disc = gradient(S, S, c1, c2).rotate(-45, resample=Image.BICUBIC, expand=False).resize((S, S))
+    # soft light from the top-left, slight shade bottom-right
+    shade = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(shade).ellipse([-S * .25, -S * .35, S * .85, S * .6], fill=70)
+    shade = shade.filter(ImageFilter.GaussianBlur(S // 10))
+    disc = Image.composite(Image.new("RGB", (S, S), "#ffffff"), disc.convert("RGB"),
+                           shade.point(lambda v: int(v * .55)))
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, S - 1, S - 1], fill=255)
+    im.paste(disc, (0, 0), mask)
     d = ImageDraw.Draw(im)
-    for i, h in enumerate((.32, .56, .78, .5, .3)):
-        x = S * (.22 + i * .14)
-        d.rounded_rectangle([x - S * .045, S * (.5 - h / 2), x + S * .045, S * (.5 + h / 2)], radius=S * .045,
-                            fill="white")
+    heights = (.30, .52, .30) if size <= 32 else (.20, .38, .56, .38, .20)
+    bw = S * (.11 if size <= 32 else .07)
+    gap = S * (.06 if size <= 32 else .045)
+    total = len(heights) * bw + (len(heights) - 1) * gap
+    x = (S - total) / 2
+    for h in heights:
+        d.rounded_rectangle([x, S * (.5 - h / 2), x + bw, S * (.5 + h / 2)], radius=bw / 2, fill="white")
+        x += bw + gap
     return im.resize((size, size), Image.LANCZOS)
+
+
+def write_ico(path, c1="#00e5ff", c2="#a855ff"):
+    sizes = [256, 128, 64, 48, 32, 24, 16]
+    imgs = [app_icon(n, c1, c2) for n in sizes]
+    imgs[0].save(path, format="ICO", sizes=[(n, n) for n in sizes], append_images=imgs[1:])
 
 
 GITHUB_URL = "https://github.com/elpedro-real/ytm-lite"
@@ -2465,9 +2485,9 @@ class App:
         try:
             ico = app_icon(256, T["accent"], T["accent2"])
             if IS_WIN:
-                path = os.path.join(DATA_DIR, f"app-{self.s['theme']}.ico")
+                path = os.path.join(DATA_DIR, f"logo2-{self.s['theme']}.ico")
                 if not os.path.exists(path):
-                    ico.save(path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
+                    write_ico(path, T["accent"], T["accent2"])
                 self.root.iconbitmap(path)
             else:
                 self._icon_photo = ImageTk.PhotoImage(ico.resize((64, 64)))
