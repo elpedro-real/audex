@@ -276,6 +276,7 @@ class MPV:
                                      creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
         self._buf = b""
         self._rid = 0
+        self.last_error = None
         self._connect()
 
     def _connect(self):
@@ -311,6 +312,7 @@ class MPV:
             except ValueError:
                 continue
             if msg.get("request_id") == rid:
+                self.last_error = msg.get("error")
                 return msg.get("data") if msg.get("error") == "success" else None
 
     def get(self, prop):
@@ -340,6 +342,7 @@ class Engine(threading.Thread):
         self.cmds = queue.Queue()
         self.state = "idle"
         self.t0 = 0.0
+        self.direct = False
         self.running = True
 
     def send(self, *cmd):
@@ -349,9 +352,17 @@ class Engine(threading.Thread):
         name, *a = cmd
         m = self.mpv
         if name == "load":
-            m.request("loadfile", a[0], "replace")
+            url, ua, direct = a[0], a[1], a[2]
+            if direct:
+                # already-resolved stream URL: skip mpv's own yt-dlp lookup entirely
+                opts = "ytdl=no" + (f",user-agent=%{len(ua.encode())}%{ua}" if ua else "")
+                m.request("loadfile", url, "replace", -1, opts)
+                if m.last_error != "success":  # older mpv without per-file options
+                    m.request("loadfile", url, "replace")
+            else:
+                m.request("loadfile", url, "replace")
             m.request("set_property", "pause", False)
-            self.state, self.t0 = "loading", time.time()
+            self.state, self.t0, self.direct = "loading", time.time(), direct
         elif name == "toggle":
             m.request("cycle", "pause")
         elif name == "seek":
@@ -386,6 +397,9 @@ class Engine(threading.Thread):
                 if self.state == "loading":
                     if not idle:
                         self.state = "playing"
+                    elif self.direct and time.time() - self.t0 > 2.5:  # stale / blocked stream URL
+                        self.state = "idle"
+                        self.out.put(("ended", "failed-direct"))
                     elif time.time() - self.t0 > 30:
                         self.state = "idle"
                         self.out.put(("ended", "failed"))
@@ -401,6 +415,87 @@ class Engine(threading.Thread):
                 self.out.put(("fatal", f"Lost connection to mpv: {e}"))
         finally:
             self.mpv.quit()
+
+
+class Resolver:
+    """Looks up direct audio-stream URLs with yt-dlp *ahead of time* (next songs in the queue),
+    so pressing Next starts playing immediately instead of waiting for a lookup."""
+
+    def __init__(self):
+        self.exe = find_exe("yt-dlp")
+        self.cache = {}    # video id -> (url, user_agent, expires_at)
+        self.waiting = {}  # video id -> callbacks waiting for an in-flight lookup
+        self.lock = threading.Lock()
+        self.slots = threading.Semaphore(2)
+
+    def get(self, vid):
+        with self.lock:
+            e = self.cache.get(vid)
+        return e if e and e[2] - time.time() > 600 else None
+
+    def busy(self, vid):
+        with self.lock:
+            return vid in self.waiting
+
+    def drop(self, vid):
+        with self.lock:
+            self.cache.pop(vid, None)
+
+    def resolve(self, vid, cb=None):
+        if not self.exe:
+            if cb:
+                cb(None)
+            return
+        hit = self.get(vid)
+        if hit:
+            if cb:
+                cb(hit)
+            return
+        with self.lock:
+            if vid in self.waiting:
+                if cb:
+                    self.waiting[vid].append(cb)
+                return
+            self.waiting[vid] = [cb] if cb else []
+        threading.Thread(target=self._run, args=(vid,), daemon=True).start()
+
+    def _run(self, vid):
+        res = None
+        t0 = time.time()
+        with self.slots:
+            try:
+                r = subprocess.run([self.exe, "-J", "--no-playlist", "--no-warnings", "-f", "bestaudio/best",
+                                    "--", f"https://music.youtube.com/watch?v={vid}"],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
+                                   creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+                if r.returncode == 0:
+                    d = json.loads(r.stdout)
+                    url = d.get("url")
+                    if url:
+                        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                        try:
+                            exp = int((q.get("expire") or ["0"])[0]) or time.time() + 3600
+                        except ValueError:
+                            exp = time.time() + 3600
+                        res = (url, (d.get("http_headers") or {}).get("User-Agent", ""), exp)
+                else:
+                    log(f"prefetch {vid} failed: {r.stderr.strip()[-300:]}")
+            except Exception as e:
+                log(f"prefetch {vid} error: {e!r}")
+        if res:
+            log(f"prefetched {vid} in {time.time() - t0:.1f}s")
+        with self.lock:
+            if res:
+                self.cache[vid] = res
+                while len(self.cache) > 60:
+                    self.cache.pop(next(iter(self.cache)))
+            cbs = self.waiting.pop(vid, [])
+        for cb in cbs:
+            if cb:
+                try:
+                    cb(res)
+                except Exception:
+                    log("resolver callback failed\n" + traceback.format_exc())
 
 
 def eq_filter(gains, enabled=True, bass=0.0, treble=0.0, preamp=0.0):
@@ -704,6 +799,9 @@ class App:
             root.destroy()
             raise SystemExit(1)
         self.engine.start()
+        self.resolver = Resolver()
+        self._load_token = None
+        self._shuffle_next = None
         self.engine.send("volume", self.s["volume"])
         self.apply_eq()
         self._start_tray()
@@ -1608,6 +1706,7 @@ class App:
         else:
             self.queue.append(dict(item))
         self.toast("Playing next" if nxt else "Added to queue")
+        self._prefetch()
         if self.index < 0:
             self.play_index(len(self.queue) - 1)
         elif self.page == "queue":
@@ -1618,7 +1717,7 @@ class App:
             return
         self.index = i
         t = self.queue[i]
-        self.engine.send("load", f"https://music.youtube.com/watch?v={t['id']}")
+        self._start_track(t["id"])
         self.now_title.configure(text=short(t["title"], 38))
         self.now_artist.configure(text=short(t.get("artist") or " ", 44))
         self.root.title(f"{t['title']} · {APP}")
@@ -1636,6 +1735,43 @@ class App:
             self.refresh_queue()
         if self.s["autoplay"] and len(self.queue) - i <= 2:
             self._fetch_radio()
+        self._prefetch()
+
+    def _start_track(self, vid):
+        """Start playback: instant if the stream was prefetched, otherwise let mpv look it up."""
+        token = self._load_token = {"done": False}
+        watch = f"https://music.youtube.com/watch?v={vid}"
+
+        def load(res):
+            if self._load_token is not token or token["done"]:
+                return
+            token["done"] = True
+            if res:
+                self.engine.send("load", res[0], res[1], True)
+            else:
+                self.engine.send("load", watch, None, False)
+
+        hit = self.resolver.get(vid)
+        if hit:
+            load(hit)
+        elif self.resolver.busy(vid):  # lookup already running: use it, but don't wait forever
+            self.resolver.resolve(vid, lambda res: self.ui.put(("call", lambda: load(res))))
+            self.root.after(5000, lambda: load(None))
+        else:
+            load(None)
+
+    def _upcoming(self):
+        if not self.queue:
+            return []
+        if self.s["shuffle"] and len(self.queue) > 1:
+            if self._shuffle_next is None or self._shuffle_next == self.index or self._shuffle_next >= len(self.queue):
+                self._shuffle_next = random.choice([j for j in range(len(self.queue)) if j != self.index])
+            return [self._shuffle_next]
+        return [j for j in (self.index + 1, self.index + 2) if 0 <= j < len(self.queue)]
+
+    def _prefetch(self):
+        for j in self._upcoming():
+            self.resolver.resolve(self.queue[j]["id"])
 
     def _fetch_radio(self):
         if not (0 <= self.index < len(self.queue)):
@@ -1657,6 +1793,7 @@ class App:
                 return
             new = [t for t in tracks if t["id"] not in have]
             self.queue.extend(new)
+            self._prefetch()
             if self.page == "queue":
                 self.refresh_queue()
             if self.pending_next:
@@ -1677,7 +1814,9 @@ class App:
         if auto and rep == "one":
             self.play_index(self.index)
         elif self.s["shuffle"] and len(self.queue) > 1:
-            self.play_index(random.choice([j for j in range(len(self.queue)) if j != self.index]))
+            nxt = self._upcoming()[0]
+            self._shuffle_next = None
+            self.play_index(nxt)
         elif self.index + 1 < len(self.queue):
             self.play_index(self.index + 1)
         elif rep == "all":
@@ -1703,7 +1842,9 @@ class App:
 
     def toggle_shuffle(self):
         self.s["shuffle"] = not self.s["shuffle"]
+        self._shuffle_next = None
         self._sync_mode_buttons()
+        self._prefetch()
         self.save_settings()
         self.toast("Shuffle on" if self.s["shuffle"] else "Shuffle off", 1500)
 
@@ -1872,6 +2013,12 @@ class App:
                     self._status(data)
                 elif kind == "call":
                     data()
+                elif kind == "ended" and data == "failed-direct":
+                    if 0 <= self.index < len(self.queue):  # prefetched link went stale: normal lookup
+                        vid = self.queue[self.index]["id"]
+                        log(f"prefetched stream failed for {vid}, falling back")
+                        self.resolver.drop(vid)
+                        self.engine.send("load", f"https://music.youtube.com/watch?v={vid}", None, False)
                 elif kind == "ended":
                     if data == "failed":
                         self.toast("Couldn't play that one, skipping")
@@ -2024,6 +2171,20 @@ def selftest():
         mpv.request("set_property", "af", f)
         got = mpv.get("af")
         log(f"equalizer set via IPC: {'OK' if got else 'FAIL'}")
+        # direct (prefetched) loading path: per-file options must be accepted and playback must start
+        ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        mpv.request("loadfile", "av://lavfi:sine=frequency=440:duration=5", "replace", -1,
+                    f"ytdl=no,user-agent=%{len(ua)}%{ua}")
+        accepted = mpv.last_error == "success"
+        started = False
+        for _ in range(30):
+            time.sleep(0.1)
+            if not mpv.get("idle-active") and mpv.get("time-pos") is not None:
+                started = True
+                break
+        log(f"direct load with options: accepted={accepted} started={started} ua={mpv.get('user-agent')!r}")
+        ok = ok and accepted and started
+        mpv.request("stop")
         ok = ok and bool(got)
         # render a test tone through the full filter chain to prove ffmpeg accepts every filter
         r = subprocess.run([find_exe("mpv"), "--no-config", "--ao=null", "--no-video", "--msg-level=all=warn",
