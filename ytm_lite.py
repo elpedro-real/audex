@@ -1396,6 +1396,7 @@ class SmoothScroll(ctk.CTkScrollableFrame):
                 self._acc = 0.0
                 return
             self._parent_canvas.yview_scroll(n, "units")
+            self._parent_canvas.update_idletasks()
         except tk.TclError:
             return
         self._acc -= n
@@ -2206,18 +2207,18 @@ class LyricsView:
                     self.app.seek_to(max(0.0, ts - 0.05))
                     self.manual_until = 0
 
-    def progress(self):
+    def progress(self, lead=0.0):
         if self.state != "ok" or not self._synced():
             return -1, 0.0
         pos = self.app.lyr_pos()
-        i = self._line_at(pos)
+        i = self._line_at(pos + lead)
         return i, line_progress(self.data["lines"], i, pos)
 
-    def lines_around(self):
+    def lines_around(self, lead=0.0):
         if self.state != "ok" or not self._synced():
             return None
         lines = self.data["lines"]
-        i = self._line_at(self.app.lyr_pos())
+        i = self._line_at(self.app.lyr_pos() + lead)
 
         def txt(k):
             return (lines[k][1].strip() or "♪") if 0 <= k < len(lines) else ""
@@ -2537,7 +2538,7 @@ class ChillMode:
         self._slide_job = None
         self.c.delete("slide")
 
-    def _slide(self, old, new, ms=520):
+    def _slide(self, old, new, ms=760):
         """Lines glide up one slot: previous fades out above, current shrinks into 'previous',
         next grows into the centre, and the new next line fades in from below."""
         c = self.c
@@ -2553,14 +2554,14 @@ class ChillMode:
             if not text:
                 continue
             it = c.create_text(0, 0, text=text, width=self._slot_w, justify="center", fill=self._slots[a][2],
-                               font=(HEAD, -int(self._slots[a][1]), "bold"), tags=("slide",))
+                               font=font_obj((HEAD, -int(self._slots[a][1]), "bold")), tags=("slide",))
             items.append((it, a, b))
         t0 = time.time()
 
         def frame():
             self._slide_job = None
             f = min(1.0, (time.time() - t0) * 1000 / ms)
-            e = 1 - (1 - f) ** 3
+            e = 4 * f ** 3 if f < .5 else 1 - (-2 * f + 2) ** 3 / 2  # ease in-out
             dx, dy = self.drift
             for it, a, b in items:
                 ya, sa, ca = self._slots[a]
@@ -2568,7 +2569,8 @@ class ChillMode:
                 if b == 2:
                     cb = self._wcols[1]  # lands as the not-yet-sung colour, so the word sweep takes over smoothly
                 c.coords(it, self._slot_x + dx, self._slot_cy + ya + (yb - ya) * e + dy)
-                c.itemconfigure(it, font=(HEAD, -max(6, int(round(sa + (sb - sa) * e))), "bold"), fill=mix(ca, cb, e))
+                c.itemconfigure(it, font=font_obj((HEAD, -max(6, int(round(sa + (sb - sa) * e))), "bold")),
+                                fill=mix(ca, cb, min(1.0, e * 1.15)))
             if f < 1:
                 self._slide_job = c.after(16, frame)
                 return
@@ -4017,22 +4019,21 @@ class App:
         ap.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(ap, text="Theme", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
                                                                                            pady=(16, 8))
-        grid = ctk.CTkFrame(ap, fg_color="transparent")
-        grid.pack(fill="x", padx=16, pady=(0, 16))
-        for i, (name, th) in enumerate(THEMES.items()):
-            grid.grid_columnconfigure(i % 6, weight=1, uniform="t")
-            cur = name == self.s["theme"]
-            tile = ctk.CTkFrame(grid, fg_color=th["card"], corner_radius=14, border_width=2,
-                                border_color=T["accent"] if cur else mix(T["card"], T["fg"], .08))
-            tile.grid(row=i // 6, column=i % 6, padx=5, pady=5, sticky="ew")
-            sw = self._theme_swatch(th)
-            lbl_img = ctk.CTkLabel(tile, text="", image=ctk.CTkImage(sw, sw, size=(116, 50)))
-            lbl_img.pack(padx=8, pady=(8, 4))
-            lbl = ctk.CTkLabel(tile, text=("✓ " if cur else "") + name, font=self.f_bold, text_color=th["fg"])
-            lbl.pack(pady=(0, 8))
-            for wd in (tile, lbl_img, lbl):
-                wd.bind("<Button-1>", lambda e=None, n=name: self.after_idle_theme(n))
-                wd.configure(cursor="hand2")
+        # drawn on one canvas: 24 tiles as separate widgets smeared badly while scrolling on Windows
+        tc = self.theme_canvas = tk.Canvas(ap, bg=T["card"], highlightthickness=0, bd=0, height=10)
+        tc.pack(fill="x", padx=16, pady=(0, 16))
+        self._theme_imgs = []
+        # only width matters here: the grid sets its own height, and the canvas starts too small for on_resize
+        _tw = {}
+
+        def _tc_cfg(e):
+            if e.width > 100 and _tw.get("w") != e.width:
+                _tw["w"] = e.width
+                self.later("theme-grid", 60, self._draw_theme_grid)
+        tc.bind("<Configure>", _tc_cfg)
+        tc.tag_bind("tile", "<Button-1>", lambda e: self._theme_click())
+        tc.tag_bind("tile", "<Enter>", lambda e: tc.configure(cursor="hand2"))
+        tc.tag_bind("tile", "<Leave>", lambda e: tc.configure(cursor=""))
 
         # overlay & visuals
         ov = self.card(f)
@@ -4175,6 +4176,47 @@ class App:
                           font=self.f_bold).pack(side="left", padx=5)
         ctk.CTkLabel(foot, text=GITHUB_URL.replace("https://", ""), font=self.f_small, text_color=T["faint"],
                      cursor="hand2").pack(pady=(10, 0))
+
+    def _draw_theme_grid(self):
+        tc, sc = self.theme_canvas, self.sc
+        try:
+            W = tc.winfo_width()
+        except tk.TclError:
+            return
+        if W < 100:
+            return
+        tc.delete("all")
+        imgs = self._theme_imgs = []
+        cols, gap = 6, int(10 * sc)
+        tw = (W - gap * (cols - 1)) / cols
+        sw_w = int(tw - 16 * sc)
+        sw_h = int(sw_w * 50 / 116)
+        th_h = int(sw_h + 46 * sc)
+        for i, (name, th) in enumerate(THEMES.items()):
+            x, y = (i % cols) * (tw + gap), (i // cols) * (th_h + gap)
+            cur = name == self.s["theme"]
+            S = 3
+            box = Image.new("RGB", (int(tw) * S, th_h * S), T["card"])
+            ImageDraw.Draw(box).rounded_rectangle([0, 0, int(tw) * S - 1, th_h * S - 1], radius=int(14 * sc) * S,
+                                                  fill=th["card"], width=2 * S if cur else S,
+                                                  outline=T["accent"] if cur else mix(T["card"], T["fg"], .08))
+            box = box.resize((int(tw), th_h), Image.LANCZOS)
+            sw = self._theme_swatch(th).resize((sw_w, sw_h), Image.LANCZOS)
+            box.paste(sw, (int(8 * sc), int(8 * sc)), sw)
+            ph = ImageTk.PhotoImage(box)
+            imgs.append(ph)
+            tag = f"t:{name}"
+            tc.create_image(x, y, image=ph, anchor="nw", tags=("tile", tag))
+            tc.create_text(x + tw / 2, y + 8 * sc + sw_h + 19 * sc, text=("✓ " if cur else "") + name,
+                           fill=th["fg"], font=(FONT, -int(13 * sc), "bold"), tags=("tile", tag))
+        rows = (len(THEMES) + cols - 1) // cols
+        tc.configure(height=rows * th_h + (rows - 1) * gap)
+
+    def _theme_click(self):
+        for tg in self.theme_canvas.gettags("current"):
+            if tg.startswith("t:"):
+                self.after_idle_theme(tg[2:])
+                return
 
     def _theme_swatch(self, th):
         w, h = 300, 128
@@ -5128,8 +5170,9 @@ class App:
             if self.overlay:
                 self.overlay.set_lines(around if self.s["overlay_lyrics"] else None)
             if self.chill:
-                self.chill.set_lyrics(around)
-                self.chill.paint_words(self.lyr.progress()[1])
+                # the slide starts a moment before the line so it has settled when the singing starts
+                self.chill.set_lyrics(self.lyr.lines_around(lead=0.35) if self.chill.mode != "cover" else around)
+                self.chill.paint_words(self.lyr.progress(0.35 if self.chill.mode != "cover" else 0.0)[1])
         except tk.TclError:
             pass
         self.root.after(40, self._lyr_tick)
