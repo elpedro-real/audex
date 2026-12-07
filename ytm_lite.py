@@ -333,6 +333,20 @@ def draw_icon(name, color, size=24, scale=2):
         d.polygon([P(.24, .66), P(.24, .9), P(.46, .68)], fill=c)
         for y, x1 in ((.33, .74), (.5, .58)):
             d.line([P(.26, y), P(x1, y)], fill=c, width=max(2, int(w * .8)))
+    elif name == "moon":
+        d.ellipse(box(.14, .14, .86, .86), fill=c)
+        d.ellipse(box(.36, .02, 1.02, .66), fill=(0, 0, 0, 0))
+    elif name == "chill":
+        d.rounded_rectangle(box(.06, .16, .94, .72), radius=S * .06, outline=c, width=w)
+        d.line([P(.36, .86), P(.64, .86)], fill=c, width=w)
+        d.line([P(.5, .72), P(.5, .86)], fill=c, width=w)
+        d.polygon([P(.42, .32), P(.42, .56), P(.62, .44)], fill=c)
+    elif name == "radio":
+        d.ellipse(box(.4, .4, .6, .6), fill=c)
+        d.arc(box(.24, .24, .76, .76), -50, 50, fill=c, width=w)
+        d.arc(box(.24, .24, .76, .76), 130, 230, fill=c, width=w)
+        d.arc(box(.06, .06, .94, .94), -50, 50, fill=c, width=w)
+        d.arc(box(.06, .06, .94, .94), 130, 230, fill=c, width=w)
     elif name == "trash":
         d.line([P(.18, .26), P(.82, .26)], fill=c, width=w)
         d.line([P(.4, .16), P(.6, .16)], fill=c, width=w)
@@ -1680,6 +1694,16 @@ class LyricsView:
                     self.app.seek_to(max(0.0, ts - 0.05))
                     self.manual_until = 0
 
+    def lines_around(self):
+        if self.state != "ok" or not self._synced():
+            return None
+        lines = self.data["lines"]
+        i = self._line_at(self.app.est_pos() + 0.2)
+
+        def txt(k):
+            return (lines[k][1].strip() or "♪") if 0 <= k < len(lines) else ""
+        return txt(i - 1), (txt(i) if i >= 0 else "♪"), txt(i + 1)
+
     def current_line(self):
         if self.state != "ok" or not self._synced():
             return None
@@ -1687,6 +1711,308 @@ class LyricsView:
         if i < 0:
             return None
         return self.data["lines"][i][1].strip() or "♪"
+
+
+# ---------------------------------------------------------------- chill (fullscreen idle) mode
+class ChillMode:
+    """Clean fullscreen 'just vibing' screen: big clock, cover, title, live lyrics and a soft visualizer.
+    Keeps the screen awake, hides the mouse, and drifts slowly so nothing burns into OLED screens."""
+    BARS = 64
+
+    def __init__(self, app):
+        self.app = app
+        r = app.root
+        w = self.win = tk.Toplevel(r)
+        w.configure(bg="#000000")
+        w.title("YTM Lite – Chill")
+        # open on the monitor the main window is on
+        try:
+            w.geometry(f"+{max(0, r.winfo_rootx() + 40)}+{max(0, r.winfo_rooty() + 40)}")
+        except tk.TclError:
+            pass
+        w.update_idletasks()
+        w.attributes("-fullscreen", True)
+        w.attributes("-topmost", True)
+        w.update_idletasks()
+        if w.winfo_width() < 600:  # no window manager support for fullscreen: cover the screen by hand
+            w.geometry(f"{r.winfo_screenwidth()}x{r.winfo_screenheight()}+0+0")
+        self.c = tk.Canvas(w, bg="#000000", highlightthickness=0, cursor="none")
+        self.c.pack(fill="both", expand=True)
+        self.mode = app.s.get("chill_view", "cover")
+        self.cover = None
+        self.colour = None
+        self._imgs = {}
+        self.bars = []
+        self.drift = (0, 0)
+        self._line = None
+        self._ctl_job = None
+        self._jobs = []
+        self.ids = {}
+        self.prog = None
+        self.c.bind("<Configure>", lambda e: self._later_layout())
+        for seq in ("<Escape>", "<F11>", "<Double-Button-1>"):
+            w.bind(seq, lambda e: app.toggle_chill())
+        w.bind("<space>", lambda e: app.toggle())
+        w.bind("<Right>", lambda e: app.next())
+        w.bind("<Left>", lambda e: app.prev())
+        w.bind("<Up>", lambda e: app._vol_step(5))
+        w.bind("<Down>", lambda e: app._vol_step(-5))
+        w.bind("<l>", lambda e: self.toggle_view())
+        w.bind("<L>", lambda e: self.toggle_view())
+        w.bind("<Motion>", self._wake)
+        w.bind("<MouseWheel>", lambda e: app._vol_step(4 if e.delta > 0 else -4))
+        w.protocol("WM_DELETE_WINDOW", app.toggle_chill)
+        self.c.tag_bind("b_prev", "<Button-1>", lambda e: app.prev())
+        self.c.tag_bind("b_play", "<Button-1>", lambda e: app.toggle())
+        self.c.tag_bind("b_next", "<Button-1>", lambda e: app.next())
+        self.c.tag_bind("b_view", "<Button-1>", lambda e: self.toggle_view())
+        self.c.tag_bind("b_exit", "<Button-1>", lambda e: app.toggle_chill())
+        w.focus_force()
+        self._tick_clock()
+        self._drift_loop()
+
+    # ---------------------------------------------------------------- drawing
+    def _later_layout(self):
+        if getattr(self, "_lj", None):
+            self.c.after_cancel(self._lj)
+        self._lj = self.c.after(80, self.layout)
+
+    def set_cover(self, im, colour=None):
+        self.cover, self.colour = im, colour
+        self.layout()
+
+    def toggle_view(self):
+        self.mode = "lyrics" if self.mode == "cover" else "cover"
+        self.app.s["chill_view"] = self.mode
+        self.app.save_settings()
+        self.layout()
+
+    def layout(self):
+        self._lj = None
+        c, sc = self.c, self.app.sc
+        w, h = max(400, c.winfo_width()), max(300, c.winfo_height())
+        c.delete("all")
+        self.ids = {}
+        self._line = None
+        base = self.colour or T["accent"]
+        # backdrop: the cover blown up and blurred into a soft colour field
+        if self.cover is not None:
+            bg = self.cover.convert("RGB").resize((12, 12), Image.BILINEAR).resize((w // 4, h // 4), Image.BICUBIC)
+            bg = bg.filter(ImageFilter.GaussianBlur(6)).resize((w, h), Image.BICUBIC)
+            bg = Image.blend(bg, Image.new("RGB", (w, h), "#000000"), 0.58)
+        else:
+            bg = Image.new("RGB", (w, h), mix(T["bg"], "#000000", .4))
+            glow = Image.new("RGB", (w // 4, h // 4), "#000000")
+            d = ImageDraw.Draw(glow)
+            d.ellipse([-w * .05, -h * .1, w * .17, h * .17], fill=mix("#000000", T["accent"], .5))
+            d.ellipse([w * .1, h * .08, w * .3, h * .3], fill=mix("#000000", T["accent2"], .45))
+            bg = Image.blend(bg, glow.filter(ImageFilter.GaussianBlur(min(w, h) // 14)).resize((w, h)), .8)
+        vign = Image.new("L", (w // 8, h // 8), 0)
+        ImageDraw.Draw(vign).ellipse([-w // 16, -h // 16, w // 8 + w // 16, h // 8 + h // 16], fill=255)
+        vign = vign.filter(ImageFilter.GaussianBlur(min(w, h) // 50)).resize((w, h), Image.BICUBIC)
+        bg = Image.composite(bg, Image.new("RGB", (w, h), "#000000"), vign)
+        self._imgs["bg"] = ImageTk.PhotoImage(bg)
+        c.create_image(0, 0, image=self._imgs["bg"], anchor="nw")
+
+        t = self.app.current()
+        pad = int(min(w, h) * 0.07)
+        dx, dy = self.drift
+        # clock
+        self.ids["clock"] = c.create_text(pad + dx, pad + dy, anchor="nw", fill="#ffffff", text="",
+                                          font=(HEAD, -int(h * 0.085), "bold"), tags=("drift",))
+        self.ids["date"] = c.create_text(pad + dx, pad + h * 0.1 + dy, anchor="nw", fill="#d8d8e0", text="",
+                                         font=(HEAD, -int(h * 0.026)), tags=("drift",))
+        self.ids["sleep"] = c.create_text(w - pad + dx, pad + dy, anchor="ne", fill=mix(base, "#ffffff", .55),
+                                          text="", font=(HEAD, -int(h * 0.022), "bold"), tags=("drift",))
+        cy = h * 0.52
+        if self.mode == "cover":
+            size = int(min(h * 0.4, w * 0.28))
+            x0 = int(w * 0.12)
+            cov = self.cover or placeholder_cover(512)
+            cov = rounded(cov.convert("RGB").resize((size, size), Image.LANCZOS), int(size * .06))
+            sp = int(size * .14)
+            sh = Image.new("RGBA", (size + 2 * sp, size + 2 * sp), (0, 0, 0, 0))
+            ImageDraw.Draw(sh).rounded_rectangle([sp, sp * 1.3, sp + size, sp * 1.3 + size], radius=int(size * .08),
+                                                 fill=(0, 0, 0, 170))
+            sh = sh.filter(ImageFilter.GaussianBlur(sp * .5))
+            sh.alpha_composite(cov, (sp, sp))
+            self._imgs["cover"] = ImageTk.PhotoImage(sh)
+            c.create_image(x0 - sp + dx, cy - size / 2 - sp + dy, image=self._imgs["cover"], anchor="nw",
+                           tags=("drift",))
+            tx = x0 + size + int(w * 0.04)
+            tw = w - tx - pad
+            tid = c.create_text(tx + dx, cy - size * 0.34 + dy, anchor="nw", fill="#ffffff", width=tw,
+                                text=t["title"] if t else "Nothing playing",
+                                font=(HEAD, -int(h * (0.06 if t and len(t["title"]) < 28 else 0.045)), "bold"),
+                                tags=("drift",))
+            bb = c.bbox(tid)
+            y = (bb[3] if bb else cy) + h * 0.012
+            c.create_text(tx + dx, y + dy, anchor="nw", fill="#e6e6ee", width=tw,
+                          text=(t.get("artist") or "") if t else "Pick something to play", font=(FONT, -int(h * 0.03)),
+                          tags=("drift",))
+            py = cy + size * 0.36
+            self.prog = (tx, tx + min(tw, w * 0.45), py)
+            c.create_line(tx + dx, py + dy, self.prog[1] + dx, py + dy, fill="#6b6b78",
+                          width=max(2, int(3 * sc)), capstyle="round", tags=("drift",))
+            self.ids["prog"] = c.create_line(tx + dx, py + dy, tx + dx, py + dy, fill="#ffffff",
+                                             width=max(2, int(3 * sc)), capstyle="round", tags=("drift",))
+            self.ids["tpos"] = c.create_text(tx + dx, py + 14 * sc + dy, anchor="nw", fill="#cfcfd8", text="",
+                                             font=(HEAD, -int(h * 0.018)), tags=("drift",))
+            self.ids["tdur"] = c.create_text(self.prog[1] + dx, py + 14 * sc + dy, anchor="ne", fill="#cfcfd8",
+                                             text="", font=(HEAD, -int(h * 0.018)), tags=("drift",))
+            self.ids["line"] = c.create_text(tx + dx, py + h * 0.07 + dy, anchor="nw", fill=mix(base, "#ffffff", .7),
+                                             width=tw, text="", font=(HEAD, -int(h * 0.032), "bold"), tags=("drift",))
+        else:
+            self.prog = None
+            fw = int(w * 0.8)
+            self.ids["l0"] = c.create_text(w / 2 + dx, cy - h * 0.14 + dy, fill="#9a9aa6", width=fw, justify="center",
+                                           text="", font=(HEAD, -int(h * 0.04), "bold"), tags=("drift",))
+            self.ids["l1"] = c.create_text(w / 2 + dx, cy + dy, fill="#ffffff", width=fw, justify="center",
+                                           text="", font=(HEAD, -int(h * 0.07), "bold"), tags=("drift",))
+            self.ids["l2"] = c.create_text(w / 2 + dx, cy + h * 0.15 + dy, fill="#9a9aa6", width=fw,
+                                           justify="center", text="", font=(HEAD, -int(h * 0.04), "bold"),
+                                           tags=("drift",))
+            c.create_text(w / 2 + dx, h - pad * 1.6 + dy, fill="#cfcfd8",
+                          text=short(f"{t['title']}  ·  {t.get('artist', '')}", 90) if t else "",
+                          font=(HEAD, -int(h * 0.022)), tags=("drift",))
+        # soft visualizer along the bottom edge
+        self.bars = []
+        n = self.BARS
+        bw = w / n
+        self.vis_h = h * 0.12
+        for i in range(n):
+            col = mix(mix(base, T["accent"], .35), "#000000", .55)
+            self.bars.append(c.create_rectangle(i * bw + bw * .22, h, (i + 1) * bw - bw * .22, h, fill=col,
+                                                outline=""))
+        # controls (shown when the mouse moves)
+        bsz = int(h * 0.055)
+        cx, by = w / 2, h - pad * 0.9 - bsz
+        for tag, name, off, big in (("b_prev", "prev", -1.6, False), ("b_play", "pause" if self.app.playing else "play",
+                                                                        0, True), ("b_next", "next", 1.6, False)):
+            if big:
+                im, tot = glow_button(name, bsz, T["accent"], T["accent2"], T["on_accent"], glow=False, scale=1)
+            else:
+                im = draw_icon(name, "#ffffff", int(bsz * .5), scale=1)
+            self._imgs[tag] = ImageTk.PhotoImage(im)
+            c.create_image(cx + off * bsz, by, image=self._imgs[tag], tags=("ctl", tag), state="hidden")
+        for tag, label, x in (("b_view", "LYRICS VIEW" if self.mode == "cover" else "COVER VIEW", w - pad * 2.6),
+                              ("b_exit", "EXIT  ✕", w - pad)):
+            c.create_text(x, h - pad * 0.9 - bsz, text=label, anchor="e", fill="#ffffff", state="hidden",
+                          font=(HEAD, -int(h * 0.02), "bold"), tags=("ctl", tag))
+        c.create_text(pad, h - pad * 0.9 - bsz, anchor="w", fill="#bdbdc8", state="hidden", tags=("ctl",),
+                      font=(FONT, -int(h * 0.016)),
+                      text="Space play/pause  ·  ← → skip  ·  ↑ ↓ volume  ·  L lyrics view  ·  Esc exit")
+        self._clock()
+        self.update_progress()
+
+    # ---------------------------------------------------------------- live updates
+    def _clock(self):
+        if "clock" in self.ids:
+            fmt = "%H:%M" if self.app.s.get("clock_24h", True) else "%I:%M %p"
+            txt = time.strftime(fmt).lstrip("0") if not self.app.s.get("clock_24h", True) else time.strftime(fmt)
+            self.c.itemconfigure(self.ids["clock"], text=txt)
+            self.c.itemconfigure(self.ids["date"], text=time.strftime("%A, %d %B"))
+            self.c.itemconfigure(self.ids["sleep"], text=self.app.sleep_label())
+
+    def _tick_clock(self):
+        try:
+            self._clock()
+            self.update_progress()
+        except tk.TclError:
+            return
+        self._jobs = self._jobs[-3:] + [self.c.after(1000, self._tick_clock)]
+
+    def _drift_loop(self):
+        # move everything a few pixels every 40 s so static text never burns in
+        try:
+            k = int(time.time() // 40)
+            nd = (int(10 * math.sin(k * 1.7)), int(8 * math.cos(k * 1.3)))
+            if nd != self.drift:
+                self.c.move("drift", nd[0] - self.drift[0], nd[1] - self.drift[1])
+                self.drift = nd
+        except tk.TclError:
+            return
+        self._jobs = self._jobs[-3:] + [self.c.after(5000, self._drift_loop)]
+
+    def update_progress(self):
+        if not self.prog or "prog" not in self.ids:
+            return
+        x0, x1, y = self.prog
+        dx, dy = self.drift
+        dur = self.app.dur or _secs((self.app.current() or {}).get("dur"))
+        pos = min(self.app.est_pos(), dur) if dur else 0
+        frac = pos / dur if dur else 0
+        self.c.coords(self.ids["prog"], x0 + dx, y + dy, x0 + (x1 - x0) * frac + dx, y + dy)
+        self.c.itemconfigure(self.ids["tpos"], text=fmt_time(pos))
+        self.c.itemconfigure(self.ids["tdur"], text=fmt_time(dur))
+
+    def set_levels(self, levels):
+        if not self.bars:
+            return
+        n = len(self.bars)
+        h = self.c.winfo_height()
+        bw = self.c.winfo_width() / n
+        half = n / 2
+        for i, it in enumerate(self.bars):
+            k = abs(i - (half - 0.5)) / half
+            pos = k * 9
+            a = int(pos)
+            b = min(9, a + 1)
+            v = levels[a] + (levels[b] - levels[a]) * (pos - a)
+            self.c.coords(it, i * bw + bw * .22, h - max(2, v * self.vis_h), (i + 1) * bw - bw * .22, h)
+
+    def set_lyrics(self, around):
+        if around == self._line:
+            return
+        self._line = around
+        if self.mode == "cover":
+            if "line" in self.ids:
+                self.c.itemconfigure(self.ids["line"], text=("“" + around[1] + "”") if around and around[1] else "")
+        elif "l1" in self.ids:
+            if around:
+                for k in range(3):
+                    self.c.itemconfigure(self.ids[f"l{k}"], text=around[k])
+            else:
+                self.c.itemconfigure(self.ids["l1"], text="♪" if self.app.lyr.state != "none" else "No synced lyrics")
+                self.c.itemconfigure(self.ids["l0"], text="")
+                self.c.itemconfigure(self.ids["l2"], text="")
+
+    def set_playing(self, playing):
+        if "b_play" in self._imgs:
+            h = max(300, self.c.winfo_height())
+            bsz = int(h * 0.055)
+            im, tot = glow_button("pause" if playing else "play", bsz, T["accent"], T["accent2"], T["on_accent"],
+                                  glow=False, scale=1)
+            self._imgs["b_play"] = ImageTk.PhotoImage(im)
+            for it in self.c.find_withtag("b_play"):
+                if self.c.type(it) == "image":
+                    self.c.itemconfigure(it, image=self._imgs["b_play"])
+
+    def _wake(self, e=None):
+        self.c.configure(cursor="")
+        self.c.itemconfigure("ctl", state="normal")
+        if self._ctl_job:
+            self.c.after_cancel(self._ctl_job)
+        self._ctl_job = self.c.after(3000, self._sleep_ui)
+
+    def _sleep_ui(self):
+        self._ctl_job = None
+        try:
+            self.c.configure(cursor="none")
+            self.c.itemconfigure("ctl", state="hidden")
+        except tk.TclError:
+            pass
+
+    def destroy(self):
+        for j in self._jobs[-5:]:
+            try:
+                self.c.after_cancel(j)
+            except tk.TclError:
+                pass
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
 
 
 # ---------------------------------------------------------------- floating overlay
@@ -1895,6 +2221,13 @@ class App:
         self.demo_pos = None
         self._lyr_on = False
         self.home_data = None
+        self.chill = None
+        self.chill_auto = False
+        self.sleep_at = None
+        self.sleep_eos = False
+        self._fading = False
+        self._awake = False
+        self.idle = True
         self.home_mood = None
         self.home_loading = False
         self._home_n = 0
@@ -1922,6 +2255,7 @@ class App:
         if self.s.get("overlay_on"):
             self.root.after(400, self.toggle_overlay)
         self.root.after(80, self._pump)
+        self.root.after(10000, self._idle_check)
 
     # ------------------------------------------------ settings / ytmusic / tasks
     def save_settings(self, now=False):
@@ -2151,6 +2485,11 @@ class App:
         self.acct_badge = ctk.CTkLabel(sb, text="", font=self.f_small, text_color=T["faint"], anchor="w")
         self.acct_badge.pack(side="bottom", fill="x", padx=24, pady=(6, 16))
         ov.pack(side="bottom", fill="x", padx=22)
+        ctk.CTkButton(sb, text="  Chill mode", anchor="w", height=42, corner_radius=12, font=self.f_bold,
+                      fg_color=mix(T["side"], T["accent2"], .1), hover_color=mix(T["side"], T["accent2"], .2),
+                      text_color=T["fg"], image=self.icon("chill", T["accent2"], 20), command=self.toggle_chill,
+                      border_width=1, border_color=mix(T["side"], T["accent2"], .35)).pack(side="bottom", fill="x",
+                                                                                         padx=22, pady=(0, 8))
 
         self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=0)
         self.main.grid(row=0, column=1, sticky="nsew")
@@ -2653,6 +2992,41 @@ class App:
                                      justify="left", wraplength=560)
         self.acct_err.pack(side="left", padx=14, fill="x", expand=True)
 
+        # chill & sleep
+        ch = self.card(f)
+        ch.pack(fill="x", pady=(12, 0))
+        ctk.CTkLabel(ch, text="Chill mode", font=self.f_h2, text_color=T["fg"], anchor="w").pack(
+            fill="x", padx=22, pady=(16, 2))
+        ctk.CTkLabel(ch, text="A clean fullscreen screen with a big clock, the cover, live lyrics and a soft visualizer. "
+                     "The screen stays on while it's open. Open it with the Chill mode button, F11 or the tray menu; "
+                     "Esc or double-click closes it. Press L inside to switch between cover and lyrics view.",
+                     font=self.f_small, text_color=T["dim"], anchor="w", justify="left", wraplength=820).pack(
+            fill="x", padx=22)
+        row = ctk.CTkFrame(ch, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(10, 4))
+        self.pill(row, "Open chill mode", self.toggle_chill, primary=True, icon="chill").pack(side="left")
+        ctk.CTkLabel(row, text="Start it by itself when I'm away for", font=self.f_body,
+                     text_color=T["dim"]).pack(side="left", padx=(24, 8))
+        idle_opts = {"Never": 0, "2 minutes": 2, "5 minutes": 5, "10 minutes": 10, "15 minutes": 15, "30 minutes": 30}
+        om = ctk.CTkOptionMenu(row, values=list(idle_opts), width=140, height=34, corner_radius=12,
+                               fg_color=T["card2"], button_color=T["card2"], button_hover_color=T["hover"],
+                               dropdown_fg_color=T["card2"], dropdown_hover_color=T["hover"], text_color=T["fg"],
+                               dropdown_text_color=T["fg"], font=self.f_body,
+                               command=lambda v: self._set("chill_idle", idle_opts[v]))
+        om.set(next((k for k, v in idle_opts.items() if v == self.s["chill_idle"]), "Never"))
+        om.pack(side="left")
+        self.sw_awake = self.switch(ch, "Keep the screen on whenever music is playing",
+                                    lambda: (self._set("awake_playing", bool(self.sw_awake.get())), self._update_awake()))
+        self.sw_24h = self.switch(ch, "24-hour clock", lambda: self._set("clock_24h", bool(self.sw_24h.get())))
+        self.sw_notify = self.switch(ch, "Show a notification when the song changes (while the window is hidden)",
+                                     lambda: self._set("notify_track", bool(self.sw_notify.get())))
+        for sw, key in ((self.sw_awake, "awake_playing"), (self.sw_24h, "clock_24h"), (self.sw_notify, "notify_track")):
+            if self.s[key]:
+                sw.select()
+            sw.pack(anchor="w", padx=22, pady=4)
+        ctk.CTkLabel(ch, text="Sleep timer: click the moon in the player bar.", font=self.f_small,
+                     text_color=T["faint"], anchor="w").pack(fill="x", padx=22, pady=(4, 16))
+
         # app
         card = self.card(f)
         card.pack(fill="x", pady=(12, 0))
@@ -2704,7 +3078,7 @@ class App:
         p.grid_rowconfigure(0, weight=1)
 
         left = ctk.CTkFrame(p, fg_color="transparent")
-        left.grid(row=0, column=0, sticky="w", padx=18)
+        left.place(x=18, rely=0.5, anchor="w")
         self.cover = ctk.CTkLabel(left, text="", width=60, height=60, cursor="hand2")
         self.cover.pack(side="left")
         self.cover.bind("<Button-1>", lambda e: self.show("now"))
@@ -2721,7 +3095,7 @@ class App:
         self.btn_like.pack(side="left")
 
         mid = ctk.CTkFrame(p, fg_color="transparent")
-        mid.grid(row=0, column=1, sticky="ew")
+        mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.4)
         ctl = ctk.CTkFrame(mid, fg_color="transparent")
         ctl.pack()
         self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=18)
@@ -2744,19 +3118,20 @@ class App:
         self.t_dur.pack(side="left")
 
         right = ctk.CTkFrame(p, fg_color="transparent")
-        right.grid(row=0, column=2, sticky="e", padx=18)
+        right.place(relx=1.0, x=-14, rely=0.5, anchor="e")
         self.btn_lyr = self.icon_btn(right, "lyrics", lambda: self.show("lyrics" if self.page != "lyrics" else "now"),
                                      size=18)
         self.btn_lyr.pack(side="left")
-        self.icon_btn(right, "eq", lambda: self.show("eq"), size=18).pack(side="left")
-        self.icon_btn(right, "queue", lambda: self.show("queue"), size=18).pack(side="left")
         self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=18)
         self.btn_mute.pack(side="left", padx=(6, 0))
-        self.vol = self.slider(right, 0, 100, self._vol_changed, width=110, height=14)
+        self.vol = self.slider(right, 0, 100, self._vol_changed, width=96, height=14)
         self.vol.set(self.s["volume"])
         self.vol.pack(side="left", padx=(0, 6))
-        self.btn_ov = self.icon_btn(right, "overlay", self.toggle_overlay, size=18)
-        self.btn_ov.pack(side="left")
+        self.btn_ov = self.icon_btn(right, "overlay", self.toggle_overlay, size=18)  # (kept for state; in the sidebar)
+        self.btn_sleep = self.icon_btn(right, "moon", self.sleep_menu, size=17)
+        self.btn_sleep.pack(side="left")
+        self.icon_btn(right, "chill", self.toggle_chill, size=18).pack(side="left")
+        self._sync_sleep_btn()
         self._line.place(x=0, y=0, relwidth=1)
         self._line.lift()
         self._play_icon = None
@@ -2770,6 +3145,9 @@ class App:
             self.btn_play.configure(image=self.round_play_img(name, 44))
         if self.overlay:
             self.overlay.set_playing(name == "pause")
+        if self.chill and getattr(self, "_chill_play", None) != name:
+            self._chill_play = name
+            self.chill.set_playing(name == "pause")
 
     # ------------------------------------------------ keys
     def _keys(self):
@@ -2792,6 +3170,7 @@ class App:
         r.bind_all("<Control-Up>", lambda e: self._vol_step(5))
         r.bind_all("<Control-Down>", lambda e: self._vol_step(-5))
         r.bind_all("<Control-m>", lambda e: self.toggle_overlay())
+        r.bind_all("<F11>", lambda e: self.toggle_chill())
 
     def _focus_search(self):
         self.show("search")
@@ -2809,6 +3188,8 @@ class App:
         log(f"theme -> {name}")
         self.s["theme"] = name
         apply_theme_globals(name)
+        if self.chill:
+            self.toggle_chill()
         ov = self.overlay is not None
         if self.overlay:
             self.overlay.destroy()
@@ -2891,7 +3272,8 @@ class App:
         save = (("Remove from library", lambda: self.unsave_item(item)) if self.is_saved(item)
                 else ("Save to library", lambda: self.save_item(item)))
         if item["kind"] == "song":
-            return [("Play", lambda: self.play_now(item)), ("Play next", lambda: self.enqueue(item, nxt=True)),
+            return [("Play", lambda: self.play_now(item)), ("Start radio", lambda: self.start_radio(item)),
+                    ("Play next", lambda: self.enqueue(item, nxt=True)),
                     ("Add to queue", lambda: self.enqueue(item)), ("-", None), save,
                     ("Copy link", lambda: self.copy_link(item))]
         if item["kind"] == "artist":
@@ -3306,7 +3688,7 @@ class App:
         if not self.s["visualizer"]:
             return False
         win_ok = self.root.state() not in ("withdrawn", "iconic")
-        return (win_ok and self.page in ("now", "eq")) or self.overlay is not None
+        return (win_ok and self.page in ("now", "eq")) or self.overlay is not None or self.chill is not None
 
     def _update_anim(self):
         vis = self._viz_visible() or self.demo_viz
@@ -3337,6 +3719,8 @@ class App:
                 self.eqc.set_spectrum(self.levels)
             if self.overlay:
                 self.overlay.set_levels(self.levels)
+            if self.chill:
+                self.chill.set_levels(self.levels)
         except tk.TclError:
             pass
         self.root.after(33, self._anim)
@@ -3399,6 +3783,11 @@ class App:
         self._start_track(t["id"])
         self.pos, self.dur = 0, 0
         self._pos_at = (0.0, time.time())
+        if self.s["notify_track"] and self.tray and self.root.focus_displayof() is None:
+            try:
+                self.tray.notify(t.get("artist") or " ", short(t["title"], 60))
+            except Exception:
+                pass
         h = [x for x in self.s["history"] if x.get("id") != t["id"]]
         h.insert(0, {k: t.get(k) for k in ("kind", "id", "title", "artist", "album", "dur", "thumb")})
         h[0]["kind"] = "song"
@@ -3430,6 +3819,8 @@ class App:
             self.overlay.refresh()
         self._load_np_cover(t)
         self._load_lyrics(t)
+        if self.chill:
+            self.chill.layout()
 
     def _sync_like(self):
         t = self.current()
@@ -3494,7 +3885,7 @@ class App:
     def _lyr_visible(self):
         win_ok = self.root.state() not in ("withdrawn", "iconic")
         synced = self.lyr._synced()
-        return (win_ok and (self.page == "lyrics" or (self.page == "now" and synced))) or \
+        return self.chill is not None or (win_ok and (self.page == "lyrics" or (self.page == "now" and synced))) or \
             (self.overlay is not None and self.s["overlay_lyrics"] and synced)
 
     def _update_lyr(self):
@@ -3516,6 +3907,8 @@ class App:
                 self.np.set_line(line)
             if self.overlay:
                 self.overlay.set_line(line if self.s["overlay_lyrics"] else None)
+            if self.chill:
+                self.chill.set_lyrics(self.lyr.lines_around())
         except tk.TclError:
             pass
         self.root.after(50, self._lyr_tick)
@@ -3538,6 +3931,8 @@ class App:
                 self.np.set_cover(im)
                 self.cover_col = cover_colour(im)
                 self.lyr.set_colour(self.cover_col)
+                if self.chill:
+                    self.chill.set_cover(im, self.cover_col)
 
         self.task(work, done, fail=lambda m: self.np.layout() if self._np_cover == url else None)
 
@@ -3616,6 +4011,11 @@ class App:
     def next(self, auto=False):
         if not self.queue:
             return
+        if auto and self.sleep_eos:
+            self.sleep_eos = False
+            self._sync_sleep_btn()
+            self.toast("Sleep timer: stopped after the song. Good night ☾", 6000)
+            return
         rep = self.s["repeat"]
         if auto and rep == "one":
             self.play_index(self.index)
@@ -3644,7 +4044,113 @@ class App:
             if self.queue:
                 self.play_index(0)
             return
+        if self.idle and self._play_icon == "play":  # stopped (e.g. by the sleep timer) -> start again
+            self.play_index(self.index)
+            return
         self.engine.send("toggle")
+
+    def start_radio(self, item):
+        self.toast("Starting radio from " + short(item.get("title"), 40) + "…")
+
+        def work():
+            wp = self.yt().get_watch_playlist(videoId=item["id"], radio=True, limit=50)
+            return [t for t in (track_from(x) for x in wp.get("tracks", [])) if t and t["id"] != item["id"]]
+
+        def done(tracks):
+            self.queue = [dict(item, kind="song")] + tracks
+            self.play_index(0)
+
+        self.task(work, done)
+
+    # ------------------------------------------------ sleep timer
+    def sleep_menu(self):
+        b = self.btn_sleep
+        items = [(f"Stop in {m} minutes", lambda m=m: self.set_sleep(m)) for m in (15, 30, 45, 60, 90)]
+        items += [("Stop at the end of this song", lambda: self.set_sleep("eos"))]
+        if self.sleep_at or self.sleep_eos:
+            items = [("Turn sleep timer off", lambda: self.set_sleep(None)), ("-", None)] + items
+        self.popup_menu(items, b.winfo_rootx(), b.winfo_rooty() - 10 - 26 * len(items))
+
+    def set_sleep(self, m):
+        self.sleep_at, self.sleep_eos = None, False
+        if m == "eos":
+            self.sleep_eos = True
+            self.toast("Music stops after this song")
+        elif m:
+            self.sleep_at = time.time() + m * 60
+            self.toast(f"Music stops in {m} minutes (fades out)")
+        else:
+            self.toast("Sleep timer off")
+        self._sync_sleep_btn()
+
+    def sleep_label(self):
+        if self.sleep_eos:
+            return "☾  SLEEP AFTER THIS SONG"
+        if self.sleep_at:
+            return f"☾  SLEEP IN {max(1, int((self.sleep_at - time.time()) // 60 + 1))} MIN"
+        return ""
+
+    def _sync_sleep_btn(self):
+        try:
+            self.btn_sleep.configure(image=self.icon("moon", T["accent"] if (self.sleep_at or self.sleep_eos)
+                                                     else T["dim"], 17))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _sleep_fade(self, step=0):
+        steps = 24
+        if step < steps:
+            self.engine.send("volume", self.s["volume"] * (1 - (step + 1) / steps))
+            self.root.after(500, lambda: self._sleep_fade(step + 1))
+            return
+        if self.playing:
+            self.engine.send("toggle")
+        self.root.after(800, lambda: self.engine.send("volume", self.s["volume"]))
+        self._fading = False
+        self.toast("Sleep timer: music paused. Good night ☾", 6000)
+
+    # ------------------------------------------------ chill mode
+    def toggle_chill(self, auto=False):
+        if self.chill:
+            self.chill.destroy()
+            self.chill = None
+            self.chill_auto = False
+            if self.overlay:
+                self.overlay.win.deiconify()
+        else:
+            try:
+                self.chill = ChillMode(self)
+                self.chill_auto = auto
+                self._chill_play = None
+                self.chill.cover, self.chill.colour = self.np.cover_src, self.cover_col
+                self.chill.layout()
+                self._set_play_icon(self._play_icon or "play")
+                if self.overlay:
+                    self.overlay.win.withdraw()
+            except Exception:
+                log("chill mode failed\n" + traceback.format_exc())
+                if self.chill:
+                    self.chill.destroy()
+                self.chill = None
+        self._update_awake()
+        self._update_anim()
+        self._update_lyr()
+
+    def _update_awake(self):
+        want = bool(self.chill) or (self.playing and (self.s["awake_playing"] or self.s["chill_idle"] > 0))
+        if want != self._awake:
+            self._awake = want
+            keep_awake(want)
+
+    def _idle_check(self):
+        try:
+            mins = self.s["chill_idle"]
+            if mins and self.playing and not self.chill and idle_seconds() >= mins * 60:
+                log("idle -> chill mode")
+                self.toggle_chill(auto=True)
+        except Exception:
+            log("idle check failed\n" + traceback.format_exc())
+        self.root.after(10000, self._idle_check)
 
     def toggle_shuffle(self):
         self.s["shuffle"] = not self.s["shuffle"]
@@ -3770,6 +4276,7 @@ class App:
         menu = pystray.Menu(
             pystray.MenuItem("Show YTM Lite", lambda i, it: post(("show", None)), default=True),
             pystray.MenuItem("Overlay", lambda i, it: post(("call", self.toggle_overlay))),
+            pystray.MenuItem("Chill mode", lambda i, it: post(("call", self.toggle_chill))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Play / Pause", lambda i, it: post(("call", self.toggle))),
             pystray.MenuItem("Next", lambda i, it: post(("call", self.next))),
@@ -3810,6 +4317,9 @@ class App:
 
     def quit(self):
         self.save_settings(True)
+        keep_awake(False)
+        if self.chill:
+            self.chill.destroy()
         if self.overlay:
             self.overlay.destroy()
         try:
@@ -3878,6 +4388,13 @@ class App:
                 self.seek.set(min(self.pos, self.dur))
             self.t_pos.configure(text=fmt_time(self.pos))
         self.playing = not (s["paused"] or s["idle"])
+        self.idle = s["idle"]
+        self._update_awake()
+        if self.sleep_at and time.time() >= self.sleep_at and not self._fading:
+            self.sleep_at = None
+            self._fading = True
+            self._sync_sleep_btn()
+            self._sleep_fade()
         self._set_play_icon("pause" if self.playing or s["loading"] else "play")
         if self.overlay:
             self.overlay.set_progress(self.pos, self.dur)
@@ -3888,7 +4405,8 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "eq_bass": 0.0, "eq_treble": 0.0, "eq_preamp": 0.0, "eq_width": 1.0, "eq_leveler": False,
             "eq_crossfeed": False, "eq_custom": {}, "theme": "Neon", "visualizer": True,
             "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "home",
-            "overlay_lyrics": True, "history": [],
+            "overlay_lyrics": True, "history": [], "chill_view": "cover", "chill_idle": 0,
+            "awake_playing": False, "clock_24h": True, "notify_track": False,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -3921,6 +4439,10 @@ def load_settings():
         s["eq_custom"] = {}
     s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
     s["history"] = [x for x in s.get("history") or [] if isinstance(x, dict) and x.get("id")][:60]
+    if s.get("chill_idle") not in (0, 2, 5, 10, 15, 30):
+        s["chill_idle"] = 0
+    if s.get("chill_view") not in ("cover", "lyrics"):
+        s["chill_view"] = "cover"
     if s.get("start_page") not in ("home", "now"):
         s["start_page"] = "home"
     if s.get("repeat") not in ("off", "all", "one"):
@@ -3965,6 +4487,36 @@ def start_hotkeys(post, app):
             log("hotkeys failed\n" + traceback.format_exc())
 
     threading.Thread(target=run, daemon=True).start()
+
+
+def keep_awake(on):
+    """Stop Windows from turning the screen off / sleeping (main thread only)."""
+    if not IS_WIN:
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM, ES_DISPLAY = 0x80000000, 0x1, 0x2
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ((ES_SYSTEM | ES_DISPLAY) if on else 0))
+    except Exception:
+        pass
+
+
+def idle_seconds():
+    """Seconds since the last keyboard/mouse input anywhere on the PC (Windows)."""
+    if not IS_WIN:
+        return 0.0
+    try:
+        import ctypes
+
+        class LII(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+        li = LII()
+        li.cbSize = ctypes.sizeof(LII)
+        if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+            return ((ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000.0
+    except Exception:
+        pass
+    return 0.0
 
 
 def single_instance():
@@ -4197,6 +4749,13 @@ def screenshot_tour(outdir):
         (100, lambda: app.show("lyrics")),
         (2500, lambda: shot("lyrics")),
         (3000, lambda: shot("lyrics-later")),
+        (100, app.toggle_chill),
+        (3500, lambda: app.chill and (app.chill._wake(), shot("chill", app.chill.win))),
+        (3500, lambda: app.chill and shot("chill-idle", app.chill.win)),
+        (100, lambda: app.chill and app.chill.toggle_view()),
+        (2500, lambda: app.chill and shot("chill-lyrics", app.chill.win)),
+        (100, lambda: app.chill and app.chill.toggle_view()),
+        (100, app.toggle_chill),
         (100, lambda: (app.show("eq"), app.apply_preset("Bass Boost+"))),
         (2000, lambda: shot("equalizer")),
         (100, lambda: app.show("settings")),

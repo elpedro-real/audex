@@ -4,6 +4,9 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **Chill mode** (F11, the Chill mode button, or the tray menu): a clean fullscreen screen with a big clock, the cover on a blurred colour backdrop, live lyrics and a soft visualizer. Keeps the screen on, hides the mouse, drifts slowly so nothing burns into OLED screens. Press **L** for a big-lyrics view. It can also start by itself when you're away (Settings).
+- **Sleep timer** (moon button): stop in 15–90 minutes with a gentle fade-out, or at the end of the song.
+- **Start radio** from any song (right-click), **keep the screen on while playing**, optional song-change notifications.
 - **Home** with recommendations: *Mixed for you* and *Discover* (built from what you play), *Jump back in*, YouTube Music's own home shelves, and mood/genre chips.
 - **Lyrics like Spotify**: time-synced lyrics that light up and scroll with the song (click a line to jump there). The current line also shows on Now Playing and in the overlay. Lyrics come from YouTube Music, with LRCLIB as a backup.
 - **Cover art in every list**, a like (♥) button in the player bar, a cleaner sidebar.
