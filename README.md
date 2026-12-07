@@ -4,6 +4,7 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **Chill mode lyrics slide**: lines glide up smoothly (the current line grows into the centre, the old one fades away) instead of jumping.
 - **Liked songs** load again (with fallbacks if YouTube changes the page), and the ♥ button now likes the song on your YouTube Music account too when you're signed in.
 - **Logo**: crisp round edges at every size (no dark rim), and the same colourful logo in the taskbar and tray whatever the theme.
 - **Karaoke lyrics**: the word being sung lights up as the line plays, and lines fade smoothly as they pass (Lyrics page and Chill mode).

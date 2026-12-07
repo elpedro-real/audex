@@ -2235,9 +2235,11 @@ class ChillMode:
         self._lj = None
         c, sc = self.c, self.app.sc
         w, h = max(400, c.winfo_width()), max(300, c.winfo_height())
+        self._stop_slide()
         c.delete("all")
         self.ids = {}
         self._line = None
+        self._shown = None
         self._wl = None
         base = self.colour or T["accent"]
         # backdrop: the cover blown up and blurred into a soft colour field
@@ -2323,7 +2325,14 @@ class ChillMode:
             self.ids["l2"] = c.create_text(w / 2 + dx, cy + h * 0.15 + dy, fill="#9a9aa6", width=fw,
                                            justify="center", text="", font=(HEAD, -int(h * 0.04), "bold"),
                                            tags=("drift",))
-            c.create_text(w / 2 + dx, h - pad * 1.6 + dy, fill="#cfcfd8",
+            r_, g_, b_ = bg.crop((int(w * .2), int(h * .3), int(w * .8), int(h * .75))).resize(
+                (1, 1), Image.BILINEAR).getpixel((0, 0))[:3]
+            fade_to = f"#{r_:02x}{g_:02x}{b_:02x}"
+            # slots: above (hidden) / previous / current / next / below (hidden): (y offset, font px, colour)
+            self._slots = [(-h * 0.22, h * 0.034, fade_to), (-h * 0.14, h * 0.04, "#9a9aa6"), (0, h * 0.07, "#ffffff"),
+                           (h * 0.15, h * 0.04, "#9a9aa6"), (h * 0.22, h * 0.036, fade_to)]
+            self._slot_x, self._slot_cy, self._slot_w = w / 2, cy, fw
+            c.create_text(w / 2 + dx, h - pad * 2.6 + dy, fill="#cfcfd8",
                           text=short(f"{t['title']}  ·  {t.get('artist', '')}", 90) if t else "",
                           font=(HEAD, -int(h * 0.022)), tags=("drift",))
         # soft visualizer along the bottom edge, tinted from the backdrop so it never looks like a grey wall
@@ -2407,6 +2416,13 @@ class ChillMode:
             return
         self._line = around
         c = self.c
+        prev = getattr(self, "_shown", None)
+        self._shown = around
+        if (self.mode != "cover" and around and prev and "l1" in self.ids and getattr(self, "_slots", None)
+                and prev[2] and prev[2] == around[1]):
+            self._slide(prev, around)  # the song moved on one line: glide everything up
+            return
+        self._stop_slide()
         c.delete("cw")
         self._wl = None
         spec = getattr(self, "_wspec", None)
@@ -2435,6 +2451,60 @@ class ChillMode:
         wl = getattr(self, "_wl", None)
         if wl:
             wl.paint(p, *self._wcols)
+
+    def _stop_slide(self):
+        job = getattr(self, "_slide_job", None)
+        if job:
+            try:
+                self.c.after_cancel(job)
+            except Exception:
+                pass
+        self._slide_job = None
+        self.c.delete("slide")
+
+    def _slide(self, old, new, ms=520):
+        """Lines glide up one slot: previous fades out above, current shrinks into 'previous',
+        next grows into the centre, and the new next line fades in from below."""
+        c = self.c
+        self._stop_slide()
+        c.delete("cw")
+        self._wl = None
+        for k in ("l0", "l1", "l2"):
+            c.itemconfigure(self.ids[k], text="")
+        # (text, from slot, to slot)
+        moves = [(old[0], 1, 0), (old[1], 2, 1), (old[2], 3, 2), (new[2], 4, 3)]
+        items = []
+        for text, a, b in moves:
+            if not text:
+                continue
+            it = c.create_text(0, 0, text=text, width=self._slot_w, justify="center", fill=self._slots[a][2],
+                               font=(HEAD, -int(self._slots[a][1]), "bold"), tags=("slide",))
+            items.append((it, a, b))
+        t0 = time.time()
+
+        def frame():
+            self._slide_job = None
+            f = min(1.0, (time.time() - t0) * 1000 / ms)
+            e = 1 - (1 - f) ** 3
+            dx, dy = self.drift
+            for it, a, b in items:
+                ya, sa, ca = self._slots[a]
+                yb, sb, cb = self._slots[b]
+                if b == 2:
+                    cb = self._wcols[1]  # lands as the not-yet-sung colour, so the word sweep takes over smoothly
+                c.coords(it, self._slot_x + dx, self._slot_cy + ya + (yb - ya) * e + dy)
+                c.itemconfigure(it, font=(HEAD, -max(6, int(round(sa + (sb - sa) * e))), "bold"), fill=mix(ca, cb, e))
+            if f < 1:
+                self._slide_job = c.after(16, frame)
+                return
+            c.delete("slide")
+            c.itemconfigure(self.ids["l0"], text=new[0])
+            c.itemconfigure(self.ids["l2"], text=new[2])
+            spec = self._wspec
+            x, y = c.coords(self.ids["l1"])
+            self._wl = WordLine(c, new[1] or "♪", x, y, spec[1], spec[2], center=True, middle=True,
+                                tags=("drift", "cw"), fill=self._wcols[1])
+        frame()
 
     def set_playing(self, playing):
         if "b_play" in self._imgs:
