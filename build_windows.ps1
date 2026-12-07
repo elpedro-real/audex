@@ -100,7 +100,7 @@ Step "Building YTM Lite.exe (one file)"
     --icon icon.ico `
     --add-data "$toolsZip;." `
     --collect-data ytmusicapi --collect-data customtkinter `
-    --hidden-import pystray._win32 --hidden-import PIL.ImageGrab `
+    --hidden-import pystray._win32 --hidden-import PIL.ImageGrab --hidden-import yt_dlp `
     --exclude-module numpy --exclude-module pandas --exclude-module matplotlib `
     --exclude-module unittest --exclude-module pydoc
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }

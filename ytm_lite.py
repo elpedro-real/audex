@@ -28,6 +28,7 @@ import traceback
 import urllib.parse
 import webbrowser
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 
 import customtkinter as ctk
@@ -733,16 +734,37 @@ class Engine(threading.Thread):
             self.mpv.quit()
 
 
+class _QuietLog:
+    def debug(self, msg):
+        pass
+
+    info = warning = debug
+
+    def error(self, msg):
+        log("yt-dlp: " + str(msg)[-300:])
+
+
 class Resolver:
-    """Looks up direct audio-stream URLs with yt-dlp *ahead of time* (next songs in the queue),
-    so pressing Next starts playing immediately instead of waiting for a lookup."""
+    """Finds direct audio-stream URLs ahead of time. Uses yt-dlp *inside* the app (3 warm workers, no process
+    start-up per song, player code cached in memory), falling back to yt-dlp.exe if that ever fails.
+    Priorities: 0 = the song you just clicked, 1 = next in queue, 2 = songs under the mouse."""
 
     def __init__(self):
         self.exe = find_exe("yt-dlp")
         self.cache = {}
         self.waiting = {}
         self.lock = threading.Lock()
-        self.slots = threading.Semaphore(2)
+        self.q = queue.PriorityQueue()
+        self.seq = 0
+        self.running = set()
+        self.lib = True
+        self.lib_fails = 0
+        self.hover_pending = 0
+        for _ in range(3):
+            threading.Thread(target=self._worker, daemon=True).start()
+
+    def available(self):
+        return bool(self.lib or self.exe)
 
     def get(self, vid):
         with self.lock:
@@ -757,10 +779,8 @@ class Resolver:
         with self.lock:
             self.cache.pop(vid, None)
 
-    def resolve(self, vid, cb=None):
-        if not self.exe:
-            if cb:
-                cb(None)
+    def resolve(self, vid, cb=None, prio=1):
+        if not vid:
             return
         hit = self.get(vid)
         if hit:
@@ -768,50 +788,92 @@ class Resolver:
                 cb(hit)
             return
         with self.lock:
-            if vid in self.waiting:
-                if cb:
-                    self.waiting[vid].append(cb)
-                return
-            self.waiting[vid] = [cb] if cb else []
-        threading.Thread(target=self._run, args=(vid,), daemon=True).start()
-
-    def _run(self, vid):
-        res = None
-        t0 = time.time()
-        with self.slots:
-            try:
-                r = subprocess.run([self.exe, "-J", "--no-playlist", "--no-warnings", "-f", "bestaudio/best",
-                                    "--", f"https://music.youtube.com/watch?v={vid}"],
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
-                                   creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
-                if r.returncode == 0:
-                    d = json.loads(r.stdout)
-                    url = d.get("url")
-                    if url:
-                        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-                        try:
-                            exp = int((q.get("expire") or ["0"])[0]) or time.time() + 3600
-                        except ValueError:
-                            exp = time.time() + 3600
-                        res = (url, (d.get("http_headers") or {}).get("User-Agent", ""), exp)
-                else:
-                    log(f"prefetch {vid} failed: {r.stderr.strip()[-300:]}")
-            except Exception as e:
-                log(f"prefetch {vid} error: {e!r}")
-        if res:
-            log(f"prefetched {vid} in {time.time() - t0:.1f}s")
-        with self.lock:
-            if res:
-                self.cache[vid] = res
-                while len(self.cache) > 60:
-                    self.cache.pop(next(iter(self.cache)))
-            cbs = self.waiting.pop(vid, [])
-        for cb in cbs:
+            if prio >= 2:
+                if vid in self.waiting or self.hover_pending >= 3:
+                    return
+                self.hover_pending += 1
+            new = vid not in self.waiting
+            self.waiting.setdefault(vid, [])
             if cb:
+                self.waiting[vid].append(cb)
+            self.seq += 1
+            if new or prio == 0:
+                self.q.put((prio, self.seq, vid))
+
+    def _worker(self):
+        ydl = None
+        while True:
+            prio, _, vid = self.q.get()
+            with self.lock:
+                if prio >= 2:
+                    self.hover_pending = max(0, self.hover_pending - 1)
+                if vid in self.running or vid not in self.waiting:
+                    continue
+                self.running.add(vid)
+            t0 = time.time()
+            res, how = None, ""
+            if self.lib:
+                try:
+                    if ydl is None:
+                        import yt_dlp
+                        ydl = yt_dlp.YoutubeDL({
+                            "quiet": True, "no_warnings": True, "noprogress": True, "logger": _QuietLog(),
+                            "format": "bestaudio/best", "noplaylist": True, "skip_download": True,
+                            "socket_timeout": 12, "cachedir": os.path.join(DATA_DIR, "ytdlp-cache"),
+                            "extractor_args": {"youtube": {"skip": ["hls", "dash", "translated_subs"]}}})
+                    d = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
+                    res, how = self._pack(d), "lib"
+                    self.lib_fails = 0
+                except Exception as e:
+                    log(f"resolve {vid} (built-in) failed: {str(e)[-200:]}")
+            if not res and self.exe:
+                res, how = self._run_exe(vid), "exe"
+                if res and self.lib:
+                    # yt-dlp.exe (kept up to date) worked where the built-in copy failed: it's probably outdated
+                    self.lib_fails += 1
+                    if self.lib_fails >= 2:
+                        self.lib = False
+                        log("built-in yt-dlp looks outdated, using yt-dlp.exe from now on")
+            if res:
+                log(f"resolved {vid} in {time.time() - t0:.1f}s ({how}, p{prio})")
+            with self.lock:
+                self.running.discard(vid)
+                if res:
+                    self.cache[vid] = res
+                    while len(self.cache) > 120:
+                        self.cache.pop(next(iter(self.cache)))
+                cbs = self.waiting.pop(vid, [])
+            for cb in cbs:
                 try:
                     cb(res)
                 except Exception:
                     log("resolver callback failed\n" + traceback.format_exc())
+
+    @staticmethod
+    def _pack(d):
+        url = d.get("url") if d else None
+        if not url:
+            return None
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        try:
+            exp = int((q.get("expire") or ["0"])[0]) or time.time() + 3600
+        except ValueError:
+            exp = time.time() + 3600
+        return url, (d.get("http_headers") or {}).get("User-Agent", ""), exp
+
+    def _run_exe(self, vid):
+        try:
+            r = subprocess.run([self.exe, "-J", "--no-playlist", "--no-warnings", "-f", "bestaudio/best",
+                                "--extractor-args", "youtube:skip=hls,dash,translated_subs",
+                                "--", f"https://music.youtube.com/watch?v={vid}"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
+                               creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+            if r.returncode == 0:
+                return self._pack(json.loads(r.stdout))
+            log(f"resolve {vid} failed: {r.stderr.strip()[-300:]}")
+        except Exception as e:
+            log(f"resolve {vid} error: {e!r}")
+        return None
 
 
 def eq_filter(cfg):
@@ -1154,6 +1216,56 @@ def on_resize(widget, fn):
     widget.bind("<Configure>", h)
 
 
+class SmoothWheel:
+    """Eased, merged mouse-wheel scrolling for a plain canvas (yscrollincrement must be 1)."""
+
+    def __init__(self, canvas):
+        self.c = canvas
+        self.acc = 0.0
+        self.job = None
+        if sys.platform.startswith("linux"):
+            canvas.bind_all("<Button-4>", self.wheel, add="+")
+            canvas.bind_all("<Button-5>", self.wheel, add="+")
+        else:
+            canvas.bind_all("<MouseWheel>", self.wheel, add="+")
+
+    def wheel(self, e):
+        if e.widget is not self.c:
+            return
+        num = getattr(e, "num", None)
+        if num in (4, 5):
+            d = -120.0 if num == 4 else 120.0
+        elif sys.platform == "darwin":
+            d = -e.delta * 10.0
+        else:
+            d = -e.delta / 120.0 * 120.0
+        self.push(d)
+
+    def push(self, d):
+        if d and (d > 0) != (self.acc > 0):
+            self.acc = 0.0
+        self.acc = max(-2400.0, min(2400.0, self.acc + d))
+        if not self.job:
+            self._step()
+
+    def _step(self):
+        self.job = None
+        n = int(round(self.acc * 0.28)) or (1 if self.acc > 0 else -1 if self.acc < 0 else 0)
+        if abs(self.acc) < 1 or not n:
+            self.acc = 0.0
+            return
+        try:
+            top, bot = self.c.yview()
+            if (n < 0 and top <= 0) or (n > 0 and bot >= 1):
+                self.acc = 0.0
+                return
+            self.c.yview_scroll(n, "units")
+        except tk.TclError:
+            return
+        self.acc -= n
+        self.job = self.c.after(15, self._step)
+
+
 class SmoothScroll(ctk.CTkScrollableFrame):
     """Scrollable frame that merges wheel ticks and eases them over a few frames. The stock one repaints
     every child for every wheel event, which smears and stutters on fast scrolls."""
@@ -1203,6 +1315,64 @@ class SmoothScroll(ctk.CTkScrollableFrame):
             return
         self._acc -= n
         self._sjob = self.after(15, self._step)
+
+
+def spectrum_shape(levels, n, mirror=True, taper=.5):
+    """10 band levels -> n smooth bar heights (Catmull-Rom). mirror: bass in the middle, highs at both ends."""
+    out = []
+    L = levels
+    for i in range(n):
+        t = i / max(1, n - 1)
+        k = abs(t - .5) * 2 if mirror else t
+        pos = k * 9
+        a = min(8, int(pos))
+        f = pos - a
+        p0, p1, p2, p3 = L[max(0, a - 1)], L[a], L[a + 1], L[min(9, a + 2)]
+        v = .5 * (2 * p1 + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f ** 3)
+        env = 1 - taper * (k ** 2 if mirror else (2 * t - 1) ** 2)
+        out.append(max(0.0, min(1.0, v * env)))
+    return out
+
+
+class Bars:
+    """Rounded-cap bars mirrored around a centre line (with a softer reflection below)."""
+
+    def __init__(self, c, box, n, colours, below=.45, below_colours=None, width=.46, mirror=True, taper=.5,
+                 tag="viz"):
+        x0, y0, x1, y1 = box
+        self.c, self.n, self.mirror, self.taper = c, n, mirror, taper
+        bw = (x1 - x0) / n
+        self.lw = max(2.0, bw * width)
+        self.up = (y1 - y0) / (1 + below)
+        self.yc = y0 + self.up
+        self.below = below
+        self.xs = [x0 + bw * (i + .5) for i in range(n)]
+        self.top = [c.create_line(x, self.yc, x, self.yc, fill=colours[i], width=self.lw, capstyle="round", tags=(tag,))
+                    for i, x in enumerate(self.xs)]
+        self.bot = []
+        if below > 0:
+            bc = below_colours or colours
+            self.bot = [c.create_line(x, self.yc + self.lw, x, self.yc + self.lw, fill=bc[i], width=self.lw,
+                                      capstyle="round", tags=(tag,)) for i, x in enumerate(self.xs)]
+        self._last = None
+
+    def set(self, levels):
+        vals = spectrum_shape(levels, self.n, self.mirror, self.taper)
+        key = tuple(round(v, 3) for v in vals)
+        if key == self._last:
+            return
+        self._last = key
+        r = self.lw / 2
+        room = max(0.0, self.up - r * 2)
+        gap = self.lw * .9
+        c = self.c
+        for i, v in enumerate(vals):
+            x = self.xs[i]
+            hu = v * room
+            c.coords(self.top[i], x, self.yc - r - hu, x, self.yc - r)
+            if self.bot:
+                hb = hu * self.below
+                c.coords(self.bot[i], x, self.yc + gap + r, x, self.yc + gap + r + hb)
 
 
 class Thumbs:
@@ -1504,7 +1674,7 @@ class EqCurve:
 # ---------------------------------------------------------------- Now Playing (canvas)
 class NowPlaying:
     """Big cover over a blurred colour backdrop, real spectrum visualizer and 'up next'."""
-    BARS = 48
+    BARS = 56
 
     def __init__(self, master, app):
         self.app = app
@@ -1606,16 +1776,9 @@ class NowPlaying:
         vy0 = pad + size + int(36 * sc)
         vy1 = h - int(64 * sc)
         self.vbox = (pad, vy0, w - pad, max(vy0 + 30 * sc, vy1))
-        self.bars = []
-        x0, y0, x1, y1 = self.vbox
         n = self.BARS
-        bw = (x1 - x0) / n
-        for i in range(n):
-            col = mix(T["accent"], T["accent2"], i / (n - 1))
-            r1 = c.create_rectangle(x0 + i * bw + bw * .18, y1, x0 + (i + 1) * bw - bw * .18, y1, fill=col, outline="")
-            r2 = c.create_rectangle(x0 + i * bw + bw * .18, y1, x0 + (i + 1) * bw - bw * .18, y1,
-                                    fill=mix(T["bg"], col, .22), outline="")
-            self.bars.append((r1, r2))
+        cols = [mix(T["accent"], T["accent2"], abs(i / (n - 1) - .5) * 2) for i in range(n)]
+        self.bars = Bars(c, self.vbox, n, cols, below=.32, below_colours=[mix(T["bg"], x, .2) for x in cols])
         # up next
         nxt = self.app.up_next(3)
         if nxt:
@@ -1649,26 +1812,8 @@ class NowPlaying:
                 self.app.play_index(int(tag[1:]))
 
     def set_levels(self, levels):
-        if not self.bars:
-            return
-        x0, y0, x1, y1 = self.vbox
-        n = self.BARS
-        bw = (x1 - x0) / n
-        hmax = (y1 - y0) * 0.78
-        refl = (y1 - y0) * 0.2
-        # interpolate the 10 bands across the bars (log-ish spread), mirrored around the centre
-        half = n // 2
-        for i, (r1, r2) in enumerate(self.bars):
-            k = abs(i - (half - 0.5)) / half  # 0 centre .. 1 edges
-            pos = k * 9
-            a = int(pos)
-            b = min(9, a + 1)
-            v = levels[a] + (levels[b] - levels[a]) * (pos - a)
-            hgt = max(2 * self.sc, v * hmax)
-            xa, xb = x0 + i * bw + bw * .18, x0 + (i + 1) * bw - bw * .18
-            base = y1 - refl
-            self.c.coords(r1, xa, base - hgt, xb, base)
-            self.c.coords(r2, xa, base + 2, xb, base + 2 + hgt * 0.3)
+        if self.bars:
+            self.bars.set(levels)
 
 
 # ---------------------------------------------------------------- lyrics
@@ -1852,7 +1997,7 @@ class LyricsView:
 class ChillMode:
     """Clean fullscreen 'just vibing' screen: big clock, cover, title, live lyrics and a soft visualizer.
     Keeps the screen awake, hides the mouse, and drifts slowly so nothing burns into OLED screens."""
-    BARS = 64
+    BARS = 72
 
     def __init__(self, app):
         self.app = app
@@ -1947,7 +2092,7 @@ class ChillMode:
         vign = vign.filter(ImageFilter.GaussianBlur(min(w, h) // 50)).resize((w, h), Image.BICUBIC)
         bg = Image.composite(bg, Image.new("RGB", (w, h), "#000000"), vign)
         self._imgs["bg"] = ImageTk.PhotoImage(bg)
-        c.create_image(0, 0, image=self._imgs["bg"], anchor="nw")
+        self._bg_item = c.create_image(0, 0, image=self._imgs["bg"], anchor="nw")
 
         t = self.app.current()
         pad = int(min(w, h) * 0.07)
@@ -2012,15 +2157,16 @@ class ChillMode:
             c.create_text(w / 2 + dx, h - pad * 1.6 + dy, fill="#cfcfd8",
                           text=short(f"{t['title']}  ·  {t.get('artist', '')}", 90) if t else "",
                           font=(HEAD, -int(h * 0.022)), tags=("drift",))
-        # soft visualizer along the bottom edge
-        self.bars = []
+        # soft visualizer along the bottom edge, tinted from the backdrop so it never looks like a grey wall
         n = self.BARS
-        bw = w / n
-        self.vis_h = h * 0.12
-        for i in range(n):
-            col = mix(mix(base, T["accent"], .35), "#000000", .55)
-            self.bars.append(c.create_rectangle(i * bw + bw * .22, h, (i + 1) * bw - bw * .22, h, fill=col,
-                                                outline=""))
+        r_, g_, b_ = bg.crop((0, int(h * .8), w, h)).resize((1, 1), Image.BILINEAR).getpixel((0, 0))[:3]
+        under = f"#{r_:02x}{g_:02x}{b_:02x}"
+        cols = [mix(under, mix("#ffffff", base, .35), .42 - .2 * abs(i / (n - 1) - .5) * 2) for i in range(n)]
+        vh = h * 0.075
+        self.bars = Bars(c, (w * .03, h - vh - h * .012, w * .97, h - h * .012), n, cols, below=0, taper=.7,
+                         tag="vizc")
+        c.tag_lower("vizc")
+        c.tag_raise("vizc", self._bg_item)
         # controls (shown when the mouse moves)
         bsz = int(h * 0.055)
         cx, by = w / 2, h - pad * 0.9 - bsz
@@ -2084,19 +2230,8 @@ class ChillMode:
         self.c.itemconfigure(self.ids["tdur"], text=fmt_time(dur))
 
     def set_levels(self, levels):
-        if not self.bars:
-            return
-        n = len(self.bars)
-        h = self.c.winfo_height()
-        bw = self.c.winfo_width() / n
-        half = n / 2
-        for i, it in enumerate(self.bars):
-            k = abs(i - (half - 0.5)) / half
-            pos = k * 9
-            a = int(pos)
-            b = min(9, a + 1)
-            v = levels[a] + (levels[b] - levels[a]) * (pos - a)
-            self.c.coords(it, i * bw + bw * .22, h - max(2, v * self.vis_h), (i + 1) * bw - bw * .22, h)
+        if self.bars:
+            self.bars.set(levels)
 
     def set_lyrics(self, around):
         if around == self._line:
@@ -2202,8 +2337,8 @@ class Overlay:
                                   anchor="w", height=15)
         self.viz = tk.Canvas(mid, bg=T["card"], highlightthickness=0, height=int(22 * sc))
         self.viz.pack(fill="x", pady=(4, 0))
-        self.vbars = []
-        self.viz.bind("<Configure>", lambda e: self._make_bars())
+        self.vbars = None
+        on_resize(self.viz, self._make_bars)
         top = ctk.CTkFrame(ctl, fg_color="transparent")
         top.pack(anchor="e")
         app.icon_btn(top, "expand", self._open_app, size=12, box=22).pack(side="left")
@@ -2241,27 +2376,18 @@ class Overlay:
 
     def _make_bars(self):
         self.viz.delete("all")
-        self.vbars = []
         wdt, hgt = self.viz.winfo_width(), self.viz.winfo_height()
-        n = 20
-        bw = wdt / n
-        for i in range(n):
-            col = mix(T["accent"], T["accent2"], i / (n - 1))
-            self.vbars.append(self.viz.create_rectangle(i * bw + bw * .2, hgt, (i + 1) * bw - bw * .2, hgt,
-                                                        fill=col, outline=""))
+        if wdt < 20:
+            self.vbars = None
+            return
+        n = 26
+        cols = [mix(T["accent"], T["accent2"], abs(i / (n - 1) - .5) * 2) for i in range(n)]
+        self.vbars = Bars(self.viz, (0, 1, wdt, hgt - 1), n, cols, below=.6,
+                          below_colours=[mix(T["card"], x, .35) for x in cols], width=.5)
 
     def set_levels(self, levels):
-        if not self.vbars:
-            return
-        hgt = self.viz.winfo_height()
-        n = len(self.vbars)
-        bw = self.viz.winfo_width() / n
-        for i, it in enumerate(self.vbars):
-            pos = i / (n - 1) * 9
-            a = int(pos)
-            b = min(9, a + 1)
-            v = levels[a] + (levels[b] - levels[a]) * (pos - a)
-            self.viz.coords(it, i * bw + bw * .2, hgt - max(2, v * hgt), (i + 1) * bw - bw * .2, hgt)
+        if self.vbars:
+            self.vbars.set(levels)
 
     def set_playing(self, playing):
         if self._play_state == playing:
@@ -2359,6 +2485,7 @@ class App:
         self.levels = [0.0] * 10
         self.target = [0.0] * 10
         self._last_viz = 0.0
+        self._vpk = [-40.0] * 10
         self.demo_viz = False
         self._anim_on = False
         self._np_cover = None
@@ -2736,7 +2863,7 @@ class App:
         self.s["sidebar_small"] = not self.s["sidebar_small"]
         self.save_settings()
         self._build_sidebar()
-        self.later("home-resize", 250, self._home_resized)
+        self.later("home-draw", 120, self.render_home)
 
     def _sync_nav(self):
         for key, (b, ic, dot) in self.nav.items():
@@ -2783,7 +2910,7 @@ class App:
         self.save_settings()
         self._build_panel()
         self.btn_panel.configure(image=self.icon("panel", T["accent"] if self.s["panel_on"] else T["dim"], 18))
-        self.later("home-resize", 250, self._home_resized)
+        self.later("home-draw", 120, self.render_home)
 
     def refresh_panel(self):
         if not self.rpanel:
@@ -2849,7 +2976,7 @@ class App:
         elif name == "home":
             if self.home_data is None:
                 self.load_home()
-            elif not self.home_body.winfo_children():
+            elif not self.hc.find_all():
                 self.render_home()
         self._update_anim()
         self._update_lyr()
@@ -2870,46 +2997,174 @@ class App:
         self.lyr.c.pack(fill="both", expand=True)
 
     def _page_home(self, outer):
-        f = self.home_scroll = SmoothScroll(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
-                                                      scrollbar_button_hover_color=T["hover"])
-        f.pack(fill="both", expand=True)
-        top = ctk.CTkFrame(f, fg_color="transparent")
-        top.pack(fill="x", padx=8)
-        self.heading(top, greeting(), "Fresh picks from YouTube Music, tuned to what you've been playing.").pack(
-            side="left")
-        ctk.CTkButton(top, text="Refresh mix", command=lambda: self.load_home(force=True), height=38, width=0,
-                      corner_radius=12, border_width=1, border_color=T["line"], fg_color=T["side"],
-                      hover_color=T["hover"], text_color=T["fg"], font=self.f_bold,
-                      image=self.icon("refresh", T["fg"], 15)).pack(side="right", anchor="n", pady=(6, 0))
-        self.home_moods = ctk.CTkFrame(f, fg_color="transparent", height=1)
-        self.home_moods.pack(fill="x", padx=8, pady=(14, 6))
-        self.hero = tk.Canvas(f, bg=T["bg"], highlightthickness=0, height=int(196 * self.sc))
-        self.hero.pack(fill="x", padx=8, pady=(10, 0))
-        self.hero_item = None
-        self.hero_img = None
-        self.hero_col = None
-        self._hero_imgs = {}
-        on_resize(self.hero, lambda: self.later("hero", 60, self._draw_hero))
-        for tag, fn in (("h_play", lambda: self.hero_item and self.home_activate(self.hero_item, self._hero_group)),
-                        ("h_radio", lambda: self.hero_item and self.start_radio(self.hero_item)),
-                        ("h_chill", lambda: (self.hero_item and self.home_activate(self.hero_item, self._hero_group),
-                                             self.root.after(600, lambda: None if self.chill else self.toggle_chill())))):
-            self.hero.tag_bind(tag, "<Button-1>", lambda e, f_=fn: f_())
-            self.hero.tag_bind(tag, "<Enter>", lambda e: self.hero.configure(cursor="hand2"))
-            self.hero.tag_bind(tag, "<Leave>", lambda e: self.hero.configure(cursor=""))
-        self._hero_group = []
-        self.home_body = ctk.CTkFrame(f, fg_color="transparent", height=1)
-        self.home_body.pack(fill="both", expand=True)
-        on_resize(outer, lambda: self.later("home-resize", 250, self._home_resized))
+        wrap = tk.Frame(outer, bg=T["bg"], bd=0, highlightthickness=0)
+        wrap.pack(fill="both", expand=True)
+        c = self.hc = tk.Canvas(wrap, bg=T["bg"], highlightthickness=0, bd=0, yscrollincrement=1)
+        sb = ctk.CTkScrollbar(wrap, command=c.yview, button_color=T["card2"], button_hover_color=T["hover"],
+                              fg_color=T["bg"], width=12)
+        sb.pack(side="right", fill="y", pady=8)
+        c.pack(side="left", fill="both", expand=True)
+        c.configure(yscrollcommand=sb.set)
+        self.home_wheel = SmoothWheel(c)
+        self._H = {"cb": {}, "items": {}, "hover": {}}
+        self._hc_gen = 0
+        self._home_msg = None
+        self.hero_item = self.hero_img = self.hero_col = None
+        self._hero_group, self._hero_label = [], ""
+        self._fonts = {}
+        on_resize(c, lambda: self.later("home-draw", 90, self.render_home))
+        c.tag_bind("btn", "<Button-1>", lambda e: self._hc_fire())
+        c.tag_bind("it", "<Button-1>", lambda e: self._hc_item(e, "click"))
+        c.tag_bind("it", "<Button-3>", lambda e: self._hc_item(e, "menu"))
+        c.tag_bind("it", "<Enter>", lambda e: self._hc_item(e, "enter"))
+        c.tag_bind("it", "<Leave>", lambda e: self._hc_item(e, "leave"))
+        for tg in ("btn", "it"):
+            c.tag_bind(tg, "<Enter>", lambda e: c.configure(cursor="hand2"), add="+")
+            c.tag_bind(tg, "<Leave>", lambda e: c.configure(cursor=""), add="+")
 
+    # ---- canvas helpers
+    def _font(self, size, bold=False, head=False):
+        return (HEAD if head else FONT, -max(8, int(size * self.sc)), "bold" if bold else "normal")
+
+    def _fit(self, text, font, maxw):
+        text = text or ""
+        f = self._fonts.get(font)
+        if f is None:
+            f = self._fonts[font] = tkfont.Font(font=font)
+        if f.measure(text) <= maxw:
+            return text
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if f.measure(text[:mid] + "…") <= maxw:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo].rstrip() + "…"
+
+    def _rr(self, w, h, r, fill, outline=None):
+        """Cached rounded-rectangle PhotoImage (anti-aliased) on the page background."""
+        cache = self.__dict__.setdefault("_rr_cache", {})
+        key = (int(w), int(h), int(r), fill, outline, T["bg"])
+        if key not in cache:
+            S = 3
+            w, h = int(w), int(h)
+            im = Image.new("RGB", (w * S, h * S), T["bg"])
+            ImageDraw.Draw(im).rounded_rectangle([0, 0, w * S - 1, h * S - 1], radius=r * S, fill=fill,
+                                                 outline=outline, width=S if outline else 0)
+            if len(cache) > 200:
+                cache.clear()
+            cache[key] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS))
+        return cache[key]
+
+    def _hc_button(self, x, y, text, cb, primary=False, anchor="nw", icon=None, h=None, size=13):
+        c, sc = self.hc, self.sc
+        h = int(h or 36 * sc)
+        font = self._font(size, True)
+        f = self._fonts.get(font) or self._fonts.setdefault(font, tkfont.Font(font=font))
+        iw = int(15 * sc) + int(8 * sc) if icon else 0
+        w = int(f.measure(text) + iw + 34 * sc)
+        if anchor == "ne":
+            x -= w
+        tag = f"b{len(self._H['cb'])}"
+        self._H["cb"][tag] = cb
+        fill = T["fg"] if primary else T["side"]
+        img = self._rr(w, h, h // 2 if primary else int(12 * sc), fill, None if primary else T["line"])
+        c.create_image(x, y, image=img, anchor="nw", tags=("btn", tag))
+        tx = x + 17 * sc
+        if icon:
+            ic = self.__dict__.setdefault("_hc_icons", {})
+            k = (icon, T["fg"], int(15 * sc))
+            if k not in ic:
+                ic[k] = ImageTk.PhotoImage(draw_icon(icon, T["fg"], size=int(15 * sc), scale=1))
+            c.create_image(tx, y + h / 2, image=ic[k], anchor="w", tags=("btn", tag))
+            tx += iw
+        c.create_text(tx, y + h / 2, text=text, anchor="w", fill=T["bg"] if primary else T["fg"], font=font,
+                      tags=("btn", tag))
+        return w
+
+    def _hc_fire(self):
+        for tg in self.hc.gettags("current"):
+            if tg in self._H["cb"]:
+                self._H["cb"][tg]()
+                return
+
+    def _hc_item(self, e, what):
+        c = self.hc
+        n = next((int(t[1:]) for t in c.gettags("current") if t[0] == "i" and t[1:].isdigit()), None)
+        if n is None or n not in self._H["items"]:
+            return
+        it, group = self._H["items"][n]
+        hv = self._H["hover"].get(n)
+        if what == "click":
+            self.home_activate(it, group)
+        elif what == "menu":
+            self.popup_menu(self._item_menu(0, it), e.x_root, e.y_root)
+        elif what == "enter":
+            if hv and hv[0] == "card":
+                c.itemconfigure("hl", image=hv[3])
+                c.coords("hl", hv[1], hv[2])
+            elif hv and hv[0] == "row":
+                c.itemconfigure(hv[1], image=hv[3])
+            if it.get("kind") == "song":
+                self.later("hover-pf", 180, lambda: self.resolver.resolve(it["id"], prio=2))
+        elif what == "leave":
+            if hv and hv[0] == "card":
+                c.coords("hl", -2000, -2000)
+            elif hv and hv[0] == "row":
+                c.itemconfigure(hv[1], image=hv[2])
+
+    def _hc_cover(self, item, url, px, circle=False):
+        """Cover art into a canvas image item; PhotoImages are cached so redraws are instant."""
+        cache = self.__dict__.setdefault("_tk_imgs", {})
+        c = self.hc
+        rad = px // 2 if circle else max(6, px // 9)
+        key = (url, px, circle)
+        if url and key in cache:
+            c.itemconfigure(item, image=cache[key])
+            return
+        pkey = ("ph", px, circle, T.get("name"))
+        if pkey not in cache:
+            cache[pkey] = ImageTk.PhotoImage(rounded(placeholder_cover(px).convert("RGB"), rad))
+        c.itemconfigure(item, image=cache[pkey])
+        if not url:
+            return
+        gen = self._hc_gen
+        pool = self.__dict__.get("_cov_pool")
+        if pool is None:
+            import concurrent.futures
+            pool = self._cov_pool = concurrent.futures.ThreadPoolExecutor(8)
+
+        def work():
+            try:
+                r = requests.get(url, timeout=10)
+                r.raise_for_status()
+                im = square(Image.open(io.BytesIO(r.content)).convert("RGB")).resize((px, px), Image.LANCZOS)
+                im = rounded(im, rad)
+            except Exception:
+                return
+            self.ui.put(("call", lambda: done(im)))
+
+        def done(im):
+            if key not in cache:
+                if len(cache) > 400:
+                    for k in list(cache)[:80]:
+                        cache.pop(k, None)
+                cache[key] = ImageTk.PhotoImage(im)
+            if self._hc_gen == gen:
+                try:
+                    c.itemconfigure(item, image=cache[key])
+                except tk.TclError:
+                    pass
+
+        pool.submit(work)
+
+    # ---- hero spotlight
     def _set_hero(self, it, group, label):
-        self._hero_group = group
-        self._hero_label = label
-        if self.hero_item and it and self.hero_item.get("id") == it.get("id") and self.hero_img is not None:
-            self._draw_hero()
+        self._hero_group, self._hero_label = group, label
+        if self.hero_item and it and self.hero_item.get("id") == it.get("id"):
             return
         self.hero_item, self.hero_img, self.hero_col = it, None, None
-        self._draw_hero()
         url = hires(it.get("thumb"), 400) if it else None
         if not url:
             return
@@ -2922,24 +3177,23 @@ class App:
         def done(im):
             if self.hero_item is it:
                 self.hero_img, self.hero_col = im, cover_colour(im)
-                self._draw_hero()
+                box = self._H.get("hero_box")
+                if box:
+                    self.hc.delete("hero")
+                    self._draw_hero(*box)
 
         self.task(work, done, fail=lambda m: None)
 
-    def _draw_hero(self):
-        c, sc = self.hero, self.sc
-        try:
-            w, h = max(400, c.winfo_width()), max(120, c.winfo_height())
-        except tk.TclError:
-            return
-        c.delete("all")
+    def _draw_hero(self, ox, oy, w, h):
+        c, sc = self.hc, self.sc
         it = self.hero_item
         if not it:
-            c.configure(height=1)
             return
-        c.configure(height=int(196 * sc))
+        self._H["hero_box"] = (ox, oy, w, h)
+        imgs = self.__dict__.setdefault("_hero_imgs", {})
         col = self.hero_col or T["accent"]
-        if T.get("light"):
+        light = T.get("light")
+        if light:
             a, b = mix("#ffffff", col, .28), mix("#ffffff", T["accent2"], .18)
         else:
             a, b = mix(T["card"], col, .42), mix(T["card"], T["accent2"], .2)
@@ -2947,73 +3201,75 @@ class App:
         glow = Image.new("RGB", (w // 4, h // 4), a)
         ImageDraw.Draw(glow).ellipse([-w * .05, -h * .2, w * .12, h * .2], fill=mix(a, col, .5))
         base = Image.blend(base, glow.filter(ImageFilter.GaussianBlur(h // 10)).resize((w, h)), .5)
-        self._hero_imgs["bg"] = ImageTk.PhotoImage(card_frame(base, int(20 * sc), T["bg"], mix(a, T["fg"], .12)))
-        c.create_image(0, 0, image=self._hero_imgs["bg"], anchor="nw")
+        imgs["bg"] = ImageTk.PhotoImage(card_frame(base, int(20 * sc), T["bg"], mix(a, T["fg"], .12)))
+        c.create_image(ox, oy, image=imgs["bg"], anchor="nw", tags=("hero",))
         cs = h - int(52 * sc)
-        x = int(26 * sc)
+        x = ox + int(26 * sc)
         cov = self.hero_img or placeholder_cover(400)
         cov = rounded(cov.convert("RGB").resize((cs, cs), Image.LANCZOS), int(cs * .08))
-        self._hero_imgs["cov"] = ImageTk.PhotoImage(cov)
-        c.create_image(x, (h - cs) // 2, image=self._hero_imgs["cov"], anchor="nw", tags=("h_play",))
+        imgs["cov"] = ImageTk.PhotoImage(cov)
+        tag_play = f"b{len(self._H['cb'])}"
+        self._H["cb"][tag_play] = lambda: self.hero_item and self.home_activate(self.hero_item, self._hero_group)
+        c.create_image(x, oy + (h - cs) // 2, image=imgs["cov"], anchor="nw", tags=("hero", "btn", tag_play))
         tx = x + cs + int(24 * sc)
-        label = "●  FEATURED FOR YOU  ·  " + (getattr(self, "_hero_label", "") or "").upper()
-        f_chip = (HEAD, -int(11 * sc), "bold")
-        tid = c.create_text(tx + 12 * sc, (h - cs) // 2 + 14 * sc, text=label, anchor="w", fill=T["fg"], font=f_chip)
+        tw = ox + w - tx - 30 * sc
+        top = oy + (h - cs) // 2
+        label = "●  FEATURED FOR YOU" + ("  ·  " + self._hero_label.upper() if self._hero_label else "")
+        f_chip = self._font(11, True, True)
+        label = self._fit(label, f_chip, tw - 30 * sc)
+        tid = c.create_text(tx + 12 * sc, top + 14 * sc, text=label, anchor="w", fill=T["fg"], font=f_chip,
+                            tags=("hero",))
         bb = c.bbox(tid)
-        chip = pill_image(int(bb[2] - bb[0] + 24 * sc), int(24 * sc), mix(a, "#000000" if not T.get("light") else
-                                                                          "#ffffff", .35), outline=mix(a, T["fg"], .2))
-        self._hero_imgs["chip"] = ImageTk.PhotoImage(chip)
-        c.create_image(tx, (h - cs) // 2 + 2 * sc, image=self._hero_imgs["chip"], anchor="nw")
+        dark = "#ffffff" if light else "#000000"
+        imgs["chip"] = ImageTk.PhotoImage(pill_image(int(bb[2] - bb[0] + 24 * sc), int(24 * sc), mix(a, dark, .35),
+                                                     outline=mix(a, T["fg"], .2)))
+        c.create_image(tx, top + 2 * sc, image=imgs["chip"], anchor="nw", tags=("hero",))
         c.tag_raise(tid)
-        c.itemconfigure(tid, fill=T["fg"])
-        tw = w - tx - 30 * sc
-        t1 = c.create_text(tx, (h - cs) // 2 + 38 * sc, text=it.get("title", ""), anchor="nw", fill=T["fg"], width=tw,
-                           font=(HEAD, -int((26 if len(it.get("title", "")) < 34 else 21) * sc), "bold"))
+        title = it.get("title", "")
+        f_t = self._font(26 if len(title) < 34 else 21, True, True)
+        t1 = c.create_text(tx, top + 38 * sc, text=self._fit(title, f_t, tw), anchor="nw", fill=T["fg"], font=f_t,
+                           tags=("hero",))
         bb = c.bbox(t1)
         sub = " • ".join(x_ for x_ in (it.get("artist"), it.get("kind", "").title() if it.get("kind") != "song"
                                          else it.get("album")) if x_)
-        c.create_text(tx, bb[3] + 4 * sc, text=short(sub, 80), anchor="nw", fill=mix(a, T["fg"], .75), width=tw,
-                      font=(FONT, -int(14 * sc)))
-        by = (h + cs) // 2 - int(36 * sc)
+        c.create_text(tx, bb[3] + 4 * sc, text=self._fit(sub, self._font(14), tw), anchor="nw",
+                      fill=mix(a, T["fg"], .75), font=self._font(14), tags=("hero",))
+        by = oy + (h + cs) // 2 - int(36 * sc)
         bx = tx
-        for tag, text, primary in (("h_play", "▶  Play now", True), ("h_radio", "◉  Start radio", False),
-                                   ("h_chill", "Chill mode", False)):
-            if tag == "h_radio" and it.get("kind") != "song":
+        for text, primary, fn in (("▶  Play now", True, lambda: self.hero_item and self.home_activate(
+                                       self.hero_item, self._hero_group)),
+                                  ("◉  Start radio", False, lambda: self.hero_item and self.start_radio(self.hero_item)),
+                                  ("Chill mode", False, lambda: (
+                                      self.hero_item and self.home_activate(self.hero_item, self._hero_group),
+                                      self.root.after(600, lambda: None if self.chill else self.toggle_chill())))):
+            if "radio" in text and it.get("kind") != "song":
                 continue
-            f_b = (HEAD, -int(13 * sc), "bold")
-            tmp = c.create_text(0, 0, text=text, font=f_b)
-            tb = c.bbox(tmp)
-            c.delete(tmp)
-            bw, bh = int(tb[2] - tb[0] + 34 * sc), int(36 * sc)
+            tag = f"b{len(self._H['cb'])}"
+            self._H["cb"][tag] = fn
+            font = self._font(13, True, True)
+            f = self._fonts.get(font) or self._fonts.setdefault(font, tkfont.Font(font=font))
+            bw, bh = int(f.measure(text) + 34 * sc), int(36 * sc)
             if primary:
-                im = pill_image(bw, bh, T["fg"])
-                fg = T["bg"]
+                im, fg = pill_image(bw, bh, T["fg"]), T["bg"]
             else:
-                im = pill_image(bw, bh, mix(a, "#000000" if not T.get("light") else "#ffffff", .3),
-                                outline=mix(a, T["fg"], .25))
-                fg = T["fg"]
-            self._hero_imgs[tag] = ImageTk.PhotoImage(im)
-            c.create_image(bx, by, image=self._hero_imgs[tag], anchor="nw", tags=(tag,))
-            c.create_text(bx + bw / 2, by + bh / 2, text=text, fill=fg, font=f_b, tags=(tag,))
+                im, fg = pill_image(bw, bh, mix(a, dark, .3), outline=mix(a, T["fg"], .25)), T["fg"]
+            imgs[tag] = ImageTk.PhotoImage(im)
+            c.create_image(bx, by, image=imgs[tag], anchor="nw", tags=("hero", "btn", tag))
+            c.create_text(bx + bw / 2, by + bh / 2, text=text, fill=fg, font=font, tags=("hero", "btn", tag))
             bx += bw + int(10 * sc)
 
-    def _home_cols(self):
-        w = self.pages["home"].winfo_width() / max(1.0, ctk.ScalingTracker.get_widget_scaling(self.main))
-        return max(3, int((w - 70) // 172))
-
-    def _home_resized(self):
-        if self.page == "home" and self.home_data is not None and self._home_cols() != self._home_n:
-            self.render_home()
+    def _hero_prefetch(self, songs):
+        for x in songs[:2]:
+            if x.get("kind") == "song":
+                self.resolver.resolve(x["id"], prio=2)
 
     def load_home(self, force=False):
         if self.home_loading:
             return
         self.home_loading = True
         if force or self.home_data is None:
-            for w in self.home_body.winfo_children():
-                w.destroy()
-            ctk.CTkLabel(self.home_body, text="Loading your recommendations…", font=self.f_body,
-                         text_color=T["dim"]).pack(anchor="w", padx=10, pady=20)
+            self._home_msg = "Loading your recommendations…"
+            self.render_home()
         hist = list(self.s["history"])
 
         def radio(seed, n=24):
@@ -3054,50 +3310,83 @@ class App:
         def done(data):
             self.home_loading = False
             self.home_data = data
+            self._home_msg = None
             self.render_home()
 
         def fail(m):
             self.home_loading = False
             self.home_data = {"shelves": [], "moods": [], "error": m}
+            self._home_msg = None
             self.render_home()
 
         self.task(work, done, fail)
 
     def render_home(self):
-        if self.home_data is None:
+        c, sc = self.hc, self.sc
+        try:
+            W = c.winfo_width()
+        except tk.TclError:
             return
-        for w in self.home_body.winfo_children() + self.home_moods.winfo_children():
-            w.destroy()
-        n = self._home_n = self._home_cols()
-        room = self.pages["home"].winfo_width() / max(1.0, ctk.ScalingTracker.get_widget_scaling(self.main)) - 60
+        if W < 200:
+            return
+        frac = c.yview()[0]
+        c.delete("all")
+        self._hc_gen += 1
+        H = self._H = {"cb": {}, "items": {}, "hover": {}}
+        pad = int(24 * sc)
+        x0, x1 = pad, W - pad
+        y = int(20 * sc)
+        c.create_image(-2000, -2000, image=self._rr(10, 10, 4, T["bg"]), anchor="nw", tags=("hl",))
+        c.create_text(x0, y, text=greeting(), anchor="nw", fill=T["fg"], font=self._font(30, True, True))
+        self._hc_button(x1, y + 4 * sc, "Refresh mix", lambda: self.load_home(force=True), anchor="ne",
+                        icon="refresh", h=38 * sc)
+        y += int(46 * sc)
+        c.create_text(x0, y, text="Fresh picks from YouTube Music, tuned to what you've been playing.", anchor="nw",
+                      fill=T["dim"], font=self._font(13))
+        y += int(36 * sc)
+        n_items = 0
 
-        def chip(title, cmd, on):
-            ctk.CTkButton(self.home_moods, text=title, height=32, corner_radius=16, width=0, font=self.f_bold,
-                          fg_color=T["fg"] if on else T["side"], text_color=T["bg"] if on else T["fg"],
-                          border_width=0 if on else 1, border_color=T["line"],
-                          hover_color=mix(T["fg"], T["bg"], .15) if on else T["hover"],
-                          command=cmd).pack(side="left", padx=(0, 8))
-        chip("All", lambda: self.open_mood(None, None), not self.home_mood)
-        room -= 70
-        for title, params in self.home_data.get("moods", []):
-            room -= len(title) * 7.5 + 46
-            if room < 0:
+        def add_item(it, group):
+            nonlocal n_items
+            n_items += 1
+            H["items"][n_items] = (it, group)
+            return f"i{n_items}"
+
+        if self._home_msg or self.home_data is None:
+            c.create_text(x0, y + 10 * sc, text=self._home_msg or "Loading your recommendations…", anchor="nw",
+                          fill=T["dim"], font=self._font(14))
+            c.configure(scrollregion=(0, 0, W, y + 60 * sc))
+            return
+        data = self.home_data
+        # mood chips
+        cx = x0
+        chip_h = int(32 * sc)
+        chips = [("All", None)] + list(data.get("moods", []))
+        for title, params in chips:
+            on = (title == "All" and not self.home_mood) or bool(self.home_mood and self.home_mood.get("title") == title)
+            font = self._font(13, True)
+            f = self._fonts.get(font) or self._fonts.setdefault(font, tkfont.Font(font=font))
+            cw = int(f.measure(title) + 34 * sc)
+            if cx + cw > x1:
                 break
-            chip(title, lambda t=title, pr=params: self.open_mood(t, pr),
-                 bool(self.home_mood and self.home_mood.get("title") == title))
-        shelves = []
-        if self.home_mood:
-            shelves.append(self.home_mood)
-        data_shelves = list(self.home_data["shelves"])
-        # pick the song shelf for the spotlight + quick picks
-        song_shelf = None
-        for sh in data_shelves:
-            if "quick" in sh["title"].lower() and sum(1 for x in sh["items"] if x["kind"] == "song") >= 4:
-                song_shelf = sh
-                break
+            tag = f"b{len(H['cb'])}"
+            H["cb"][tag] = (lambda: self.open_mood(None, None)) if params is None else \
+                (lambda t=title, pr=params: self.open_mood(t, pr))
+            img = self._rr(cw, chip_h, chip_h // 2, T["fg"] if on else T["side"], None if on else T["line"])
+            c.create_image(cx, y, image=img, anchor="nw", tags=("btn", tag))
+            c.create_text(cx + cw / 2, y + chip_h / 2, text=title, fill=T["bg"] if on else T["fg"], font=font,
+                          tags=("btn", tag))
+            cx += cw + int(8 * sc)
+        y += chip_h + int(18 * sc)
+        # choose the spotlight + quick picks
+        data_shelves = list(data["shelves"])
+        song_shelf = next((sh for sh in data_shelves if "quick" in sh["title"].lower()
+                           and sum(1 for x in sh["items"] if x["kind"] == "song") >= 4), None)
         if not song_shelf:
             song_shelf = next((sh for sh in data_shelves if sum(1 for x in sh["items"] if x["kind"] == "song") >= 4),
                               None)
+        card_w = int(164 * sc)
+        n = max(3, int((x1 - x0 + 6 * sc) // (card_w + 6 * sc)))
         recent = [dict(x) for x in self.s["history"][:n * 2]]
         if not song_shelf and recent:
             song_shelf = {"title": "Jump back in", "items": recent}
@@ -3107,148 +3396,93 @@ class App:
         elif song_shelf:
             songs = [x for x in song_shelf["items"] if x["kind"] == "song"]
             self._set_hero(songs[0], songs, song_shelf["title"])
+            self._hero_prefetch(songs)
         else:
-            self._set_hero(None, [], "")
+            self.hero_item = None
+        if self.hero_item:
+            hh = int(196 * sc)
+            self._draw_hero(x0, y, x1 - x0, hh)
+            y += hh + int(26 * sc)
+        shelves = [self.home_mood] if self.home_mood else []
         if song_shelf and not self.home_mood:
-            songs = [x for x in song_shelf["items"] if x["kind"] == "song"][:8]
-            head = ctk.CTkFrame(self.home_body, fg_color="transparent")
-            head.pack(fill="x", padx=8, pady=(22, 8))
-            ctk.CTkLabel(head, text=song_shelf["title"] if song_shelf["title"] != "Mixed for you" else "Quick picks",
-                         font=ctk.CTkFont(family=HEAD, size=20, weight="bold"), text_color=T["fg"]).pack(side="left")
-            ctk.CTkLabel(head, text="   " + (song_shelf.get("sub") or "Instant stream"), font=self.f_small,
-                         text_color=T["faint"]).pack(side="left", pady=(5, 0))
-            ctk.CTkButton(head, text="Play all  →", width=0, height=28, fg_color="transparent", hover_color=T["hover"],
-                          text_color=T["dim"], font=self.f_bold, corner_radius=8,
-                          command=lambda: self.home_activate(songs[0], songs)).pack(side="right")
-            grid = ctk.CTkFrame(self.home_body, fg_color="transparent")
-            grid.pack(fill="x", padx=8)
-            cols = 2 if n < 6 else 3
-            for k in range(cols):
-                grid.grid_columnconfigure(k, weight=1, uniform="qp")
+            songs = [x for x in song_shelf["items"] if x["kind"] == "song"][:12]
+            name = song_shelf["title"] if song_shelf["title"] != "Mixed for you" else "Quick picks"
+            tid = c.create_text(x0, y, text=name, anchor="nw", fill=T["fg"], font=self._font(20, True, True))
+            bb = c.bbox(tid)
+            c.create_text(bb[2] + 12 * sc, bb[3] - 4 * sc, text=self._fit(song_shelf.get("sub") or "Instant stream",
+                                                                          self._font(11), x1 - bb[2] - 140 * sc),
+                          anchor="sw", fill=T["faint"], font=self._font(11))
+            tag = f"b{len(H['cb'])}"
+            H["cb"][tag] = lambda: self.home_activate(songs[0], songs)
+            c.create_text(x1 - 4 * sc, (bb[1] + bb[3]) / 2, text="Play all  →", anchor="e", fill=T["dim"],
+                          font=self._font(13, True), tags=("btn", tag))
+            y = bb[3] + int(12 * sc)
+            cols = 2 if (x1 - x0) / sc < 1150 else 3
+            gap = int(10 * sc)
+            rw = (x1 - x0 - gap * (cols - 1)) / cols
+            rh = int(64 * sc)
+            base_img = self._rr(rw, rh, int(14 * sc), mix(T["bg"], T["fg"], .03), T["line"])
+            hov_img = self._rr(rw, rh, int(14 * sc), mix(T["bg"], T["fg"], .08), mix(T["line"], T["fg"], .2))
+            cov = int(46 * sc)
             for j, it in enumerate(songs[:cols * (4 if cols == 2 else 3)]):
-                self._qp_row(grid, it, songs).grid(row=j // cols, column=j % cols, sticky="ew", padx=(0, 10),
-                                                   pady=(0, 10))
+                rx = x0 + (j % cols) * (rw + gap)
+                ry = y + (j // cols) * (rh + gap)
+                tg = add_item(it, songs)
+                bg_id = c.create_image(rx, ry, image=base_img, anchor="nw", tags=("it", tg))
+                H["hover"][int(tg[1:])] = ("row", bg_id, base_img, hov_img)
+                ci = c.create_image(rx + 9 * sc, ry + (rh - cov) / 2, anchor="nw", tags=("it", tg))
+                self._hc_cover(ci, it.get("thumb"), cov)
+                tx = rx + 9 * sc + cov + 12 * sc
+                dur = it.get("dur") or ""
+                c.create_text(rx + rw - 16 * sc, ry + rh / 2, text=dur, anchor="e", fill=T["faint"],
+                              font=self._font(12), tags=("it", tg))
+                tw = rw - (tx - rx) - 70 * sc
+                c.create_text(tx, ry + rh / 2 - 2 * sc, text=self._fit(it.get("title"), self._font(13, True), tw),
+                              anchor="sw", fill=T["fg"], font=self._font(13, True), tags=("it", tg))
+                c.create_text(tx, ry + rh / 2 + 1 * sc, text=self._fit(it.get("artist") or "", self._font(11), tw),
+                              anchor="nw", fill=T["dim"], font=self._font(11), tags=("it", tg))
+            rows = (min(len(songs), cols * (4 if cols == 2 else 3)) + cols - 1) // cols
+            y += rows * (rh + gap) + int(16 * sc)
             data_shelves = [sh for sh in data_shelves if sh is not song_shelf]
         if recent:
             shelves.append({"title": "Jump back in", "sub": "Recently played", "items": recent})
         shelves += data_shelves
         if not shelves and not song_shelf:
-            msg = ("Couldn't reach YouTube Music: " + self.home_data["error"]) if self.home_data.get("error") else \
+            msg = ("Couldn't reach YouTube Music: " + data["error"]) if data.get("error") else \
                 "Play a few songs and your mixes will show up here."
-            ctk.CTkLabel(self.home_body, text=msg, font=self.f_body, text_color=T["dim"]).pack(anchor="w", padx=10,
-                                                                                            pady=20)
-            return
-        for sh in shelves:
-            head = ctk.CTkFrame(self.home_body, fg_color="transparent")
-            head.pack(fill="x", padx=8, pady=(20, 4))
-            ctk.CTkLabel(head, text=sh["title"], font=ctk.CTkFont(family=HEAD, size=20, weight="bold"),
-                         text_color=T["fg"], anchor="w").pack(side="left")
-            if sh.get("sub"):
-                ctk.CTkLabel(head, text="   " + short(sh["sub"], 70), font=self.f_small, text_color=T["faint"],
-                             anchor="w").pack(side="left", pady=(5, 0))
-            row = ctk.CTkFrame(self.home_body, fg_color="transparent")
-            row.pack(fill="x")
-            for j, it in enumerate(sh["items"][:n]):
-                self._home_card(row, it, sh["items"]).grid(row=0, column=j, padx=(0, 6), sticky="n")
-        ctk.CTkFrame(self.home_body, fg_color="transparent", height=30).pack()
-
-    def _qp_row(self, master, it, group):
-        base = mix(T["bg"], T["fg"], .03)
-        f = ctk.CTkFrame(master, fg_color=base, corner_radius=14, border_width=1, border_color=T["line"], height=64)
-        f.pack_propagate(False)
-        cov = ctk.CTkLabel(f, text="", width=46, height=46, cursor="hand2")
-        cov.pack(side="left", padx=(9, 12))
-        self._set_cover(cov, it.get("thumb"), 46)
-        d = ctk.CTkLabel(f, text=it.get("dur") or "", font=self.f_num, text_color=T["faint"], width=40)
-        d.pack(side="right", padx=(4, 14))
-        tx = ctk.CTkFrame(f, fg_color="transparent")
-        tx.pack(side="left", fill="x", expand=True)
-        a = ctk.CTkLabel(tx, text=short(it.get("title"), 30 if self.s["panel_on"] or self._home_n < 5 else 40),
-                         font=self.f_bold, text_color=T["fg"], anchor="w",
-                         height=18)
-        a.pack(fill="x")
-        b = ctk.CTkLabel(tx, text=short(it.get("artist") or "", 40), font=self.f_small, text_color=T["dim"],
-                         anchor="w", height=16)
-        b.pack(fill="x")
-        hov = mix(T["bg"], T["fg"], .08)
-        for w in (f, cov, tx, a, b, d):
-            w.bind("<Enter>", lambda e=None: f.winfo_exists() and f.configure(fg_color=hov,
-                                                                              border_color=mix(T["line"], T["fg"], .2)))
-            w.bind("<Leave>", lambda e=None: f.winfo_exists() and f.configure(fg_color=base, border_color=T["line"]))
-            w.bind("<Button-1>", lambda e=None: self.home_activate(it, group))
-            w.bind("<Button-3>", lambda e: self.popup_menu(self._item_menu(0, it), e.x_root, e.y_root))
-        return f
-
-    def _home_card(self, master, it, group):
-        sc = self.sc
+            c.create_text(x0, y, text=msg, anchor="nw", fill=T["dim"], font=self._font(14), width=x1 - x0)
+            y += int(60 * sc)
         px = int(144 * sc)
-        bg, hov = T["bg"], mix(T["bg"], T["fg"], .06)
-        f = tk.Frame(master, bg=bg, cursor="hand2", padx=int(10 * sc), pady=int(10 * sc))
-        cov = tk.Label(f, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
-        cov.pack(anchor="w")
-        self._tk_cover(cov, it.get("thumb"), px, circle=it.get("kind") == "artist")
-        sub = it.get("artist") or it.get("kind", "").title()
-        if it.get("kind") in ("playlist", "album") and sub and it["kind"].title() not in sub:
-            sub = f"{it['kind'].title()} · {sub}"
-        t = tk.Label(f, text=short(it.get("title"), 19), font=(FONT, -int(13 * sc), "bold"), fg=T["fg"], bg=bg,
-                     anchor="w", bd=0, cursor="hand2")
-        t.pack(fill="x", pady=(int(8 * sc), 0))
-        s_ = tk.Label(f, text=short(sub, 24), font=(FONT, -int(11 * sc)), fg=T["dim"], bg=bg, anchor="w", bd=0,
-                      cursor="hand2")
-        s_.pack(fill="x")
-        parts = (f, cov, t, s_)
-
-        def paint(c):
-            for w in parts:
-                try:
-                    w.configure(bg=c)
-                except tk.TclError:
-                    pass
-        for w in parts:
-            w.bind("<Enter>", lambda e=None: paint(hov))
-            w.bind("<Leave>", lambda e=None: paint(bg))
-            w.bind("<Button-1>", lambda e=None: self.home_activate(it, group))
-            w.bind("<Button-3>", lambda e: self.popup_menu(self._item_menu(0, it), e.x_root, e.y_root))
-        return f
-
-    def _tk_cover(self, label, url, px, circle=False):
-        """Cover art straight into a plain tk.Label; PhotoImages are cached so re-rendering Home is cheap."""
-        label._want = url
-        cache = self.__dict__.setdefault("_tk_imgs", {})
-
-        def put(ph):
-            try:
-                label._ph = ph
-                label.configure(image=ph)
-            except tk.TclError:
-                pass
-        key = (url, px, circle, T.get("name"))
-        if key in cache:
-            put(cache[key])
-            return
-        pkey = ("ph", px, circle, T.get("name"))
-        if pkey not in cache:
-            im = placeholder_cover(px)
-            cache[pkey] = ImageTk.PhotoImage(rounded(im.convert("RGB"), px // 2 if circle else px // 8))
-        put(cache[pkey])
-        if not url:
-            return
-
-        def work():
-            r = requests.get(url, timeout=10)
-            r.raise_for_status()
-            im = square(Image.open(io.BytesIO(r.content)).convert("RGB")).resize((px, px), Image.LANCZOS)
-            return rounded(im, px // 2 if circle else px // 8)
-
-        def done(im):
-            if len(cache) > 300:
-                for k in list(cache)[:60]:
-                    cache.pop(k, None)
-            ph = cache[key] = ImageTk.PhotoImage(im)
-            if getattr(label, "_want", None) == url:
-                put(ph)
-
-        self.task(work, done, fail=lambda m: None)
+        ch = int(px + 66 * sc)
+        hl_img = self._rr(card_w, ch, int(16 * sc), mix(T["bg"], T["fg"], .06))
+        step = card_w + int(6 * sc)
+        for sh in shelves:
+            y += int(8 * sc)
+            tid = c.create_text(x0, y, text=sh["title"], anchor="nw", fill=T["fg"], font=self._font(20, True, True))
+            if sh.get("sub"):
+                bb = c.bbox(tid)
+                c.create_text(bb[2] + 12 * sc, bb[3] - 4 * sc, text=self._fit(sh["sub"], self._font(11),
+                                                                              x1 - bb[2] - 20 * sc),
+                              anchor="sw", fill=T["faint"], font=self._font(11))
+            y += int(36 * sc)
+            for j, it in enumerate(sh["items"][:n]):
+                cx = x0 - 10 * sc + j * step
+                tg = add_item(it, sh["items"])
+                H["hover"][int(tg[1:])] = ("card", cx, y, hl_img)
+                ci = c.create_image(cx + 10 * sc, y + 10 * sc, anchor="nw", tags=("it", tg))
+                self._hc_cover(ci, it.get("thumb"), px, circle=it.get("kind") == "artist")
+                sub = it.get("artist") or it.get("kind", "").title()
+                if it.get("kind") in ("playlist", "album") and sub and it["kind"].title() not in sub:
+                    sub = f"{it['kind'].title()} · {sub}"
+                c.create_text(cx + 10 * sc, y + 10 * sc + px + 8 * sc, anchor="nw", fill=T["fg"],
+                              text=self._fit(it.get("title"), self._font(13, True), px), font=self._font(13, True),
+                              tags=("it", tg))
+                c.create_text(cx + 10 * sc, y + 10 * sc + px + 28 * sc, anchor="nw", fill=T["dim"],
+                              text=self._fit(sub, self._font(11), px), font=self._font(11), tags=("it", tg))
+            y += ch + int(10 * sc)
+        c.tag_lower("hl")
+        c.configure(scrollregion=(0, 0, W, y + 30 * sc))
+        c.yview_moveto(frac)
 
     def home_activate(self, it, group):
         if it["kind"] == "song":
@@ -4283,7 +4517,7 @@ class App:
             self.target = [0.0] * 10
         for i in range(10):
             d = self.target[i] - self.levels[i]
-            self.levels[i] += d * (0.55 if d > 0 else 0.18)
+            self.levels[i] += d * (0.6 if d > 0 else 0.16)
         try:
             if self.page == "now" and self.root.state() not in ("withdrawn", "iconic"):
                 self.np.set_levels(self.levels)
@@ -4299,7 +4533,16 @@ class App:
 
     def _on_viz(self, db):
         # dB -> 0..1 with a gentle tilt so highs (naturally quieter) still move
-        self.target = [max(0.0, min(1.0, (v + 62 + i * 2.2) / 52)) for i, v in enumerate(db)]
+        pk = self._vpk
+        out = []
+        top = max(pk)
+        for i, v in enumerate(db):
+            v = v + i * 2.0  # highs are naturally quieter
+            pk[i] = max(v, pk[i] - 0.22)
+            ref = .55 * pk[i] + .45 * top
+            x = max(0.0, min(1.0, (v - (ref - 34)) / 34))
+            out.append(x ** 1.6)
+        self.target = out
         self._last_viz = time.time()
 
     # ------------------------------------------------ queue & playback
@@ -4527,9 +4770,9 @@ class App:
         hit = self.resolver.get(vid)
         if hit:
             load(hit)
-        elif self.resolver.busy(vid):
-            self.resolver.resolve(vid, lambda res: self.ui.put(("call", lambda: load(res))))
-            self.root.after(5000, lambda: load(None))
+        elif self.resolver.available():
+            self.resolver.resolve(vid, lambda res: self.ui.put(("call", lambda: load(res))), prio=0)
+            self.root.after(12000, lambda: load(None))  # still nothing: let mpv look it up itself
         else:
             load(None)
 
@@ -5282,6 +5525,13 @@ def selftest():
             f"{ly['source'] if ly else ''}; first: {ly['lines'][:3] if ly else None}")
         lr = lrclib_lyrics({"title": "Get Lucky (feat. Pharrell Williams)", "artist": "Daft Punk", "dur": "6:10"})
         log(f"lrclib: {('synced' if lr['synced'] else 'plain') if lr else 'NONE'}, {len(lr['lines']) if lr else 0} lines")
+        rs = Resolver()
+        for k in range(2):
+            ev = threading.Event()
+            t0 = time.time()
+            rs.resolve(t["id"] if k == 0 else "dQw4w9WgXcQ", lambda r_: ev.set(), prio=0)
+            ev.wait(60)
+            log(f"stream lookup {k + 1}: {time.time() - t0:.2f}s (built-in={'yes' if rs.lib else 'no'})")
     except Exception:
         log("home/lyrics: FAIL\n" + traceback.format_exc())
     log(f"selftest: {'PASS' if ok else 'FAIL'}")
