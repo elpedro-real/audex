@@ -565,9 +565,6 @@ class MPV:
         ytdlp = find_exe("yt-dlp")
         if ytdlp:
             base.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp}")
-        ck = cookie_file()
-        if ck:
-            base.append(f"--ytdl-raw-options=cookies={ck}")
         self._buf = b""
         self._rid = 0
         self.last_error = None
@@ -675,6 +672,7 @@ class Engine(threading.Thread):
         self.state = "idle"
         self.t0 = 0.0
         self.direct = False
+        self.heard = False   # has this file actually played any audio yet
         self.running = True
         self.viz = False  # set by the UI while a visualizer is on screen
 
@@ -695,6 +693,7 @@ class Engine(threading.Thread):
                 m.request("loadfile", url, "replace")
             m.request("set_property", "pause", False)
             self.state, self.t0, self.direct = "loading", time.time(), direct
+            self.heard = False
         elif name == "toggle":
             m.request("cycle", "pause")
         elif name == "seek":
@@ -745,10 +744,17 @@ class Engine(threading.Thread):
                     elif now - self.t0 > 30:
                         self.state = "idle"
                         self.out.put(("ended", "failed"))
-                elif self.state == "playing" and idle:
-                    self.state = "idle"
-                    self.out.put(("ended", "eof"))
                 pos = m.get("time-pos")
+                if pos and pos > 0.3 and not idle:
+                    self.heard = True
+                if self.state == "playing" and idle:
+                    self.state = "idle"
+                    # mpv leaves idle while it tries a file, so a lookup that fails right away looked like
+                    # a song that played to the end: the app then skipped on without counting a failure
+                    if self.heard:
+                        self.out.put(("ended", "eof"))
+                    else:
+                        self.out.put(("ended", "failed-direct" if self.direct else "failed"))
                 self.out.put(("status", {"pos": pos, "dur": m.get("duration"),
                                          "paused": bool(m.get("pause")), "idle": idle,
                                          "buffering": bool(m.get("paused-for-cache")),
@@ -887,9 +893,35 @@ class Resolver:
             if new or prio == 0:
                 self.q.put((prio, self.seq, vid))
 
+    @staticmethod
+    def needs_account(err):
+        """Errors that signing in can fix. Anything else is not retried with the account: with cookies
+        attached YouTube wants an extra token yt-dlp can't make, and returns no audio at all."""
+        e = (err or "").lower()
+        return any(x in e for x in ("sign in", "not a bot", "confirm you", "age-restricted", "age restricted",
+                                    "inappropriate", "members", "private video", "premium", "login", "log in"))
+
+    def _lib(self, ydls, vid, ck):
+        import yt_dlp
+        ydl = ydls.get(ck)
+        if ydl is None:
+            opts = {
+                "quiet": True, "no_warnings": True, "noprogress": True, "logger": _QuietLog(),
+                "format": "bestaudio/best", "noplaylist": True, "skip_download": True,
+                "socket_timeout": 12, "cachedir": os.path.join(DATA_DIR, "ytdlp-cache"),
+                "extractor_args": {"youtube": {"skip": ["hls", "dash", "translated_subs"]}}}
+            if ck:
+                opts["cookiefile"] = ck
+            ydl = ydls[ck] = yt_dlp.YoutubeDL(opts)
+        try:
+            d = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
+            return self._pack(d), None
+        except Exception as e:
+            log(f"resolve {vid} (built-in{', account' if ck else ''}) failed: {str(e)[-300:]}")
+            return None, str(e)
+
     def _worker(self):
-        ydl = None
-        ydl_cookies = None
+        ydls = {}   # one YoutubeDL per cookie file (None = anonymous)
         while True:
             prio, _, vid = self.q.get()
             with self.lock:
@@ -900,27 +932,24 @@ class Resolver:
                 self.running.add(vid)
             t0 = time.time()
             res, how = None, ""
+            ck = cookie_file()
             if self.lib:
                 try:
-                    ck = cookie_file()
-                    if ydl is None or ck != ydl_cookies:
-                        import yt_dlp
-                        opts = {
-                            "quiet": True, "no_warnings": True, "noprogress": True, "logger": _QuietLog(),
-                            "format": "bestaudio/best", "noplaylist": True, "skip_download": True,
-                            "socket_timeout": 12, "cachedir": os.path.join(DATA_DIR, "ytdlp-cache"),
-                            "extractor_args": {"youtube": {"skip": ["hls", "dash", "translated_subs"]}}}
-                        if ck:
-                            opts["cookiefile"] = ck
-                        ydl, ydl_cookies = yt_dlp.YoutubeDL(opts), ck
-                    d = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
-                    res, how = self._pack(d), "lib"
-                    self.lib_fails = 0
+                    res, err = self._lib(ydls, vid, None)
+                    if not res and ck and self.needs_account(err):
+                        res, err = self._lib(ydls, vid, ck)
+                    if res:
+                        how = "lib"
+                        self.lib_fails = 0
+                    else:
+                        self.errors[vid] = err or "no stream"
                 except Exception as e:
                     self.errors[vid] = str(e)
-                    log(f"resolve {vid} (built-in) failed: {str(e)[-300:]}")
+                    log(f"resolve {vid} (built-in) error: {e!r}")
             if not res and self.exe:
-                res, how = self._run_exe(vid), "exe"
+                res, how = self._run_exe(vid, None), "exe"
+                if not res and ck and self.needs_account(self.errors.get(vid)):
+                    res = self._run_exe(vid, ck)
                 if res and self.lib:
                     # yt-dlp.exe (kept up to date) worked where the built-in copy failed: it's probably outdated
                     self.lib_fails += 1
@@ -955,9 +984,8 @@ class Resolver:
             exp = time.time() + 3600
         return url, (d.get("http_headers") or {}).get("User-Agent", ""), exp
 
-    def _run_exe(self, vid):
+    def _run_exe(self, vid, ck=None):
         try:
-            ck = cookie_file()
             r = subprocess.run([self.exe, "-J", "--no-playlist", "--no-warnings", "-f", "bestaudio/best",
                                 "--extractor-args", "youtube:skip=hls,dash,translated_subs"]
                                + (["--cookies", ck] if ck else [])
@@ -2944,6 +2972,13 @@ class App:
                 else:
                     self._yt = YTMusic()
             return self._yt
+
+    def yt_anon(self):
+        """Signed-out client for things the account breaks (YouTube's lyrics answer HTTP 400 when signed in)."""
+        with self._yt_lock:
+            if getattr(self, "_yt_a", None) is None:
+                self._yt_a = YTMusic()
+            return self._yt_a
 
     @property
     def authed(self):
@@ -5138,7 +5173,7 @@ class App:
             if self.lyrics_vid == vid:
                 self.lyr.set("none")
 
-        self.task(lambda: fetch_lyrics(self.yt(), t), done, fail)
+        self.task(lambda: fetch_lyrics(self.yt_anon(), t), done, fail)
 
     def est_pos(self):
         if self.demo_pos is not None:
