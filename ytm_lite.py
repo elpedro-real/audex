@@ -549,6 +549,33 @@ def eq_response(freqs, gains, bass=0.0, treble=0.0, fs=48000):
 
 
 # ---------------------------------------------------------------- discord
+_TITLE_NOISE = re.compile(
+    r"\s*[\(\[](?:official\s*)?(?:music\s*)?(?:video|audio|lyric(?:s)?(?:\s*video)?|visuali[sz]er|mv|m/v|hd|hq|4k|"
+    r"official|clip(?:\s*officiel)?|premiere|explicit|audio\s*only)[^\)\]]*[\)\]]", re.I)
+
+
+def clean_track_text(title, artist):
+    """YouTube *videos* are often titled "Artist - Song (Official Video)" with the channel as the artist.
+    Returns a clean (song, artist) for places like the Discord card."""
+    title = _TITLE_NOISE.sub("", title or "").strip()
+    artist = (artist or "").strip()
+    m = re.match(r"^(.+?)\s+[-–—]\s+(.+)$", title)
+    if m:
+        left, right = m.group(1).strip(), m.group(2).strip()
+        a = artist.lower()
+        first = re.split(r",| & | x | feat\.? | ft\.? ", a)[0].strip() if a else ""
+        # "Artist - Song": the artist is on the left, or the uploader isn't mentioned at all (a channel)
+        if a and a == right.lower():          # artist field holds the song name: "Artists - Song" / "Song"
+            return _TITLE_NOISE.sub("", right).strip() or right, left
+        if not a or (first and first in left.lower()) or (a not in right.lower() and a not in left.lower()) \
+                or a.endswith(" - topic") or a.endswith("vevo"):
+            title = right
+            if not (first and first in left.lower() and len(artist) >= len(left)):
+                artist = left
+    title = _TITLE_NOISE.sub("", title).strip(" -–—")
+    return title or "Unknown", re.sub(r"\s*-\s*Topic$|VEVO$", "", artist).strip()
+
+
 class DiscordRPC:
     """Discord Rich Presence over Discord's local IPC pipe, like Spotify's "Listening to" card.
     Runs on its own thread; set() just stores the wanted activity (None clears it). If Discord isn't running
@@ -6291,16 +6318,20 @@ class App:
             x = (x or "").strip()
             x = x if len(x) <= n else x[:n - 1] + "…"
             return x if len(x) >= 2 else (x + "  ")[:2]
+        song, artist = clean_track_text(t.get("title"), t.get("artist"))
+        album = (t.get("album") or "").strip()
         thumb = hires(t.get("thumb"), 512) if t.get("thumb") else ""
         if not thumb.startswith("https://") or len(thumb) > 250:
             thumb = f"https://i.ytimg.com/vi/{t['id']}/hqdefault.jpg"
         act = {"type": 2, "status_display_type": 2,       # "Listening to <song title>" in the member list
-               "details": clip(t.get("title"), 128),
-               "state": clip(t.get("artist") or "YouTube Music", 128),
-               "assets": {"large_image": thumb, "large_text": clip(t.get("album") or t.get("title"), 128)},
+               "details": clip(song, 128),
+               "state": clip(artist or "YouTube Music", 128),
+               "assets": {"large_image": thumb},
                "buttons": [{"label": "Listen on YouTube Music",
                             "url": f"https://music.youtube.com/watch?v={t['id']}"}],
                "_id": t["id"], "_start": start}
+        if album and album.lower() not in (song.lower(), (t.get("title") or "").lower()):
+            act["assets"]["large_text"] = clip(album, 128)   # third line: only when it adds something
         if dur:
             act["timestamps"] = {"start": int(start * 1000), "end": int((start + dur) * 1000)}
         return act
