@@ -2687,7 +2687,9 @@ class Overlay:
         r = app.root
         z = self.z = OVERLAY_SIZES.get(s.get("overlay_size"), 1.0)
         self.bw = self._clamp_w(s.get("overlay_w") or OVERLAY_BASE_W * z)
+        self.bh = self._clamp_h(s["overlay_h"]) if s.get("overlay_h") else None   # None = fit the content
         self._resizing = None
+        self._lyr_on = False
 
         def Z(v):
             return max(1, int(round(v * z)))
@@ -2744,11 +2746,11 @@ class Overlay:
                 _vz["s"] = (e.width, e.height)
                 self._make_bars()
         self.viz.bind("<Configure>", _viz_cfg)
-        top = ctk.CTkFrame(ctl, fg_color="transparent")
+        top = self.top_row = ctk.CTkFrame(ctl, fg_color="transparent")
         top.pack(anchor="e")
         app.icon_btn(top, "expand", self._open_app, size=Z(12), box=Z(22)).pack(side="left")
         app.icon_btn(top, "close", app.toggle_overlay, size=Z(12), box=Z(22)).pack(side="left")
-        row = ctk.CTkFrame(ctl, fg_color="transparent")
+        row = self.ctl_row = ctk.CTkFrame(ctl, fg_color="transparent")
         row.pack(pady=(Z(2), 0))
         app.icon_btn(row, "prev", app.prev, size=Z(16), color=T["fg"], box=Z(30)).pack(side="left")
         self.play = ctk.CTkLabel(row, text="", cursor="hand2")
@@ -2777,7 +2779,9 @@ class Overlay:
         else:
             x, y = sw - W - int(24 * sc), sh - H - int(72 * sc)
         w.geometry(f"+{int(x)}+{int(y)}")
+        self._cov_px = Z(64)
         self.refresh()
+        self._layout()
         w.deiconify()
         w.lift()
 
@@ -2816,22 +2820,58 @@ class Overlay:
         if around and around[1]:
             self._put(self.artist, "♪ " + around[1], 11, text_color=T["accent"])
             self._put(self.nextl, around[2] or "", 11)
-            if not self.nextl.winfo_ismapped():
-                self.nextl.pack(fill="x", after=self.artist)
-                self._fit_height(120)
+            if not self._lyr_on:
+                self._lyr_on = True
+                self._layout()
         else:
             t = self.app.current()
             self._put(self.artist, t.get("artist", "") if t else "Nothing playing", 11, text_color=T["dim"])
-            if self.nextl.winfo_ismapped():
-                self.nextl.pack_forget()
-                self._fit_height(104)
+            if self._lyr_on:
+                self._lyr_on = False
+                self._layout()
+
+    def _clamp_h(self, h):
+        return max(64 * self.z, min(124 * self.z, float(h)))   # taller than the full layout is just empty space
+
+    def _layout(self, final=True):
+        """Show what fits. Without a custom height the overlay grows to fit its content; with one (bottom
+        edge dragged) it hides the visualizer first, then the second lyric line, then the small top buttons."""
+        Z = self.Z
+        if self.bh is None:
+            want_next, want_viz, want_top, cov = self._lyr_on, True, True, Z(64)
+        else:
+            inner_h = self.bh - Z(25) - 3 * self.z
+            lines = Z(20) + Z(16)
+            want_next = self._lyr_on and inner_h >= lines + Z(15)
+            want_viz = inner_h >= lines + (Z(15) if want_next else 0) + Z(26)
+            want_top = inner_h >= Z(56)
+            cov = int(max(Z(28), min(Z(64), inner_h)))
+        try:
+            if want_next != bool(self.nextl.winfo_ismapped()):
+                self.nextl.pack(fill="x", after=self.artist) if want_next else self.nextl.pack_forget()
+            if want_viz != bool(self.viz.winfo_ismapped()):
+                self.viz.pack(fill="x", pady=(4, 0), after=self.nextl if want_next else self.artist) if want_viz \
+                    else self.viz.pack_forget()
+            if want_top != bool(self.top_row.winfo_ismapped()):
+                self.top_row.pack(anchor="e", before=self.ctl_row) if want_top else self.top_row.pack_forget()
+            if final and cov != self._cov_px:
+                self._cov_px = cov
+                self.cover.configure(width=cov, height=cov)
+                t = self.app.current()
+                self.app._set_cover(self.cover, t.get("thumb") if t else None, cov)
+            if self.bh is None:
+                self._fit_height(120 if want_next else 104)
+            else:
+                self.card.configure(height=int(self.bh))
+        except tk.TclError:
+            pass
 
     def refresh(self):
         t = self.app.current()
         self._line = None
         self._put(self.title, t["title"] if t else "YTM Lite", 14, True)
         self._put(self.artist, t.get("artist", "") if t else "Nothing playing", 11)
-        self.app._set_cover(self.cover, t.get("thumb") if t else None, self.Z(64))
+        self.app._set_cover(self.cover, t.get("thumb") if t else None, self._cov_px or self.Z(64))
 
     def _fit_height(self, base):
         """Small sizes: text lines don't shrink quite as much as the rest, so grow to fit the content."""
@@ -2887,40 +2927,69 @@ class Overlay:
     def _clamp_w(self, w):
         return max(320 * self.z, min(1100 * self.z, float(w)))
 
-    def _on_edge(self, e):
+    def _edge(self, e):
+        """'r' (right edge: width), 'b' (bottom edge: height), 'rb' (corner: both) or ''."""
         try:
             right = self.card.winfo_rootx() + self.card.winfo_width()
+            bottom = self.card.winfo_rooty() + self.card.winfo_height()
         except tk.TclError:
-            return False
-        return 0 <= right - e.x_root <= 14 * self.app.sc
+            return ""
+        m = 14 * self.app.sc
+        return ("r" if 0 <= right - e.x_root <= m else "") + ("b" if 0 <= bottom - e.y_root <= m else "")
+
+    def _cursor(self, edge):
+        names = {"r": ("sb_h_double_arrow",), "b": ("sb_v_double_arrow",),
+                 "rb": ("size_nw_se", "bottom_right_corner"), "": ("",)}[edge]
+        for n in names:
+            try:
+                self.win.configure(cursor=n)
+                return
+            except tk.TclError:
+                continue
 
     def _hover_edge(self, e):
         if not self._resizing:
-            self.win.configure(cursor="sb_h_double_arrow" if self._on_edge(e) else "")
+            self._cursor(self._edge(e))
 
     def _start(self, e):
         self._dx, self._dy = e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y()
-        self._resizing = (e.x_root, self.bw) if self._on_edge(e) else None
+        edge = self._edge(e)
+        if edge:
+            h0 = self.bh or self.card.winfo_height() / self.app.sc
+            self._resizing = (edge, e.x_root, e.y_root, self.bw, h0)
+        else:
+            self._resizing = None
 
     def _move(self, e):
         if self._resizing:
-            x0, w0 = self._resizing
-            w = self._clamp_w(w0 + (e.x_root - x0) / self.app.sc)
-            if abs(w - self.bw) >= 2:
-                self.bw = w
-                self.card.configure(width=int(w))
-                sw = self.win.winfo_screenwidth()
-                x = self.win.winfo_x()
-                if x + w * self.app.sc > sw:   # keep it on screen while it grows
-                    self.win.geometry(f"+{int(max(0, sw - w * self.app.sc))}+{self.win.winfo_y()}")
+            edge, x0, y0, w0, h0 = self._resizing
+            sc = self.app.sc
+            if "r" in edge:
+                w = self._clamp_w(w0 + (e.x_root - x0) / sc)
+                if abs(w - self.bw) >= 2:
+                    self.bw = w
+                    self.card.configure(width=int(w))
+                    sw = self.win.winfo_screenwidth()
+                    if self.win.winfo_x() + w * sc > sw:   # keep it on screen while it grows
+                        self.win.geometry(f"+{int(max(0, sw - w * sc))}+{self.win.winfo_y()}")
+            if "b" in edge:
+                h = self._clamp_h(h0 + (e.y_root - y0) / sc)
+                if self.bh is None or abs(h - self.bh) >= 2:
+                    self.bh = h
+                    self._layout(final=False)
             return
         self.win.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
 
     def _stop(self, e):
         if self._resizing:
+            edge = self._resizing[0]
             self._resizing = None
-            self.win.configure(cursor="")
-            self.app.s["overlay_w"] = round(self.bw)
+            self._cursor("")
+            if "r" in edge:
+                self.app.s["overlay_w"] = round(self.bw)
+            if "b" in edge:
+                self.app.s["overlay_h"] = round(self.bh)
+            self._layout()
             self.refresh()   # re-fits the text; the lyric line is redrawn on the next tick
             self.app._update_lyr()
         else:
@@ -2937,8 +3006,8 @@ class Overlay:
         for name in OVERLAY_SIZES:
             items.append((("✓  " if name == cur else "     ") + f"Size: {name}",
                           lambda n=name: a.set_overlay_size(n)))
-        if a.s.get("overlay_w"):
-            items.append(("     Reset width", lambda: a.set_overlay_size(cur)))
+        if a.s.get("overlay_w") or a.s.get("overlay_h"):
+            items.append(("     Reset size", lambda: a.set_overlay_size(cur)))
         items.append(("-", None))
         for pct in (100, 90, 80, 65):
             items.append((f"Opacity {pct}%", lambda p=pct: a.set_overlay_alpha(p / 100)))
@@ -3341,7 +3410,7 @@ class App:
                               width=44 if small else 0, corner_radius=11, font=self.f_bold, border_width=1,
                               border_color=T["side"], fg_color="transparent", hover_color=T["hover"],
                               text_color=T["dim"], image=self.icon(ic, T["dim"], 18),
-                              command=lambda k=key: self.nav(k))
+                              command=lambda k=key: self.go_page(k))
             b.pack(fill=None if small else "x", padx=12, pady=1)
             dot = None
             if key == "eq" and not small:
@@ -3474,7 +3543,7 @@ class App:
         except tk.TclError:
             pass
 
-    def nav(self, name):
+    def go_page(self, name):
         if name == "home" and self.home_artist:
             self.home_artist, self.artist_stack = None, []
             self.render_home()
@@ -4610,7 +4679,7 @@ class App:
         self.ov_size = self.segmented(row, list(OVERLAY_SIZES), self.set_overlay_size)
         self.ov_size.set(self.s.get("overlay_size", "Medium"))
         self.ov_size.pack(side="left")
-        ctk.CTkLabel(row, text="or drag the overlay's right edge to resize it", font=self.f_small,
+        ctk.CTkLabel(row, text="or drag the overlay's edges to resize it", font=self.f_small,
                      text_color=T["faint"]).pack(side="left", padx=(14, 0))
         self.sw_viz = self.switch(ov, "Live spectrum visualizer (uses ~1% CPU)", self._toggle_viz)
         self.sw_ovstart = self.switch(ov, "Open the overlay when YTM Lite starts",
@@ -6103,7 +6172,7 @@ class App:
     def set_overlay_size(self, name):
         if name not in OVERLAY_SIZES:
             return
-        self.s["overlay_size"], self.s["overlay_w"] = name, None
+        self.s["overlay_size"], self.s["overlay_w"], self.s["overlay_h"] = name, None, None
         try:
             self.ov_size.set(name)
         except (AttributeError, tk.TclError):
@@ -6287,6 +6356,7 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "overlay_lyrics": True, "history": [], "chill_view": "cover", "chill_idle": 0,
             "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
             "panel_on": False, "lyr_offsets": {}, "overlay_size": "Medium", "overlay_w": None,
+            "overlay_h": None,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -6327,8 +6397,9 @@ def load_settings():
         s["lyr_offsets"] = {}
     if s.get("overlay_size") not in OVERLAY_SIZES:
         s["overlay_size"] = "Medium"
-    if not isinstance(s.get("overlay_w"), (int, float)) or isinstance(s.get("overlay_w"), bool):
-        s["overlay_w"] = None
+    for k in ("overlay_w", "overlay_h"):
+        if not isinstance(s.get(k), (int, float)) or isinstance(s.get(k), bool):
+            s[k] = None
     s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
     s["history"] = [x for x in s.get("history") or [] if isinstance(x, dict) and x.get("id")][:60]
     if s.get("chill_idle") not in (0, 2, 5, 10, 15, 30):
