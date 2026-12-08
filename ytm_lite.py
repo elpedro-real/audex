@@ -4146,7 +4146,59 @@ class App:
                             "dur": str(r.get("year") or ""), "thumb": pick_thumb(r.get("thumbnails"), 300)})
             return out
 
+        def fallback(err):
+            """Not a regular artist page (small artists and plain YouTube channels use other page layouts the
+            library can't read): show the channel's uploads, or failing that, search by name."""
+            yt = self.yt()
+            name = it.get("title") or "Artist"
+            songs, albums, lists, facts = [], [], [], "YouTube channel"
+            try:
+                u = yt.get_user(aid)
+                name = u.get("name") or name
+                vids = u.get("videos") or {}
+                rows = vids.get("results") or []
+                if vids.get("params"):
+                    try:
+                        rows = yt.get_user_videos(aid, vids["params"]) or rows
+                    except Exception:
+                        log("user videos failed\n" + traceback.format_exc())
+                songs = [dict(t, artist=t.get("artist") or name, aid=aid)
+                         for t in (track_from(x) for x in rows) if t]
+                for x in (u.get("playlists") or {}).get("results") or []:
+                    if x.get("playlistId"):
+                        lists.append({"kind": "playlist", "id": x["playlistId"], "title": x.get("title") or "Playlist",
+                                      "artist": "Playlist", "thumb": pick_thumb(x.get("thumbnails"), 300)})
+            except Exception:
+                log("artist page fallback (channel) failed\n" + traceback.format_exc())
+            if not songs:
+                key = name.lower()
+                try:
+                    found = [t for t in (track_from(x) for x in yt.search(name, filter="songs", limit=40)) if t]
+                    mine = [t for t in found if key in (t.get("artist") or "").lower()]
+                    songs = mine or found[:20]
+                    facts = "Songs found for this artist" if mine else "Search results"
+                except Exception:
+                    log("artist search fallback failed\n" + traceback.format_exc())
+                try:
+                    for r in yt.search(name, filter="albums", limit=20):
+                        x = item_from_search(r, "albums")
+                        if x and key in (x.get("artist") or "").lower():
+                            albums.append(x)
+                except Exception:
+                    log("artist album search failed\n" + traceback.format_exc())
+            if not (songs or albums or lists):
+                raise RuntimeError(err)
+            return {"name": name, "facts": facts, "desc": "", "thumb": it.get("thumb"), "songs": songs,
+                    "songs_pid": "", "albums": albums, "singles": [], "related": [], "playlists": lists}
+
         def work():
+            try:
+                return full()
+            except Exception as e:
+                log(f"artist page for {aid} failed ({e!r}), trying fallbacks\n" + traceback.format_exc())
+                return fallback(str(e))
+
+        def full():
             a = self.yt().get_artist(aid)
             name = a.get("name") or it.get("title") or "Artist"
             songs_sec = a.get("songs") or {}
@@ -4426,7 +4478,8 @@ class App:
             c.configure(scrollregion=(0, 0, W, y + 60 * sc))
             return
         if data.get("error"):
-            c.create_text(x0, y, text="Couldn't load this artist: " + str(data["error"]), anchor="nw", fill=T["dim"],
+            c.create_text(x0, y, text="YouTube Music didn't return a page for this artist, and searching for their songs found "
+                          "nothing either. (" + short(str(data["error"]), 80) + ")", anchor="nw", fill=T["dim"],
                           font=self._font(14), width=x1 - x0)
             c.configure(scrollregion=(0, 0, W, y + 80 * sc))
             return
@@ -4434,11 +4487,12 @@ class App:
             pid = data.get("songs_pid")
             more = (lambda: self.open_collection({"kind": "playlist", "id": pid, "title": f"{name}: top songs",
                                                   "artist": name, "thumb": it.get("thumb")})) if pid else None
-            y = self._hc_heading(x0, x1, y, "Top songs", f"{len(songs)} songs" if len(songs) > 5 else None,
+            y = self._hc_heading(x0, x1, y, "Top songs" if pid else "Songs",
+                                 f"{len(songs)} songs" if len(songs) > 5 else None,
                                  more, "See all  →")
             y = self._hc_rows(songs, x0, x1, y, max_rows=5, numbered=True)
         for title, key, rows in (("Albums", "albums", 2), ("Singles & EPs", "singles", 1),
-                                 ("Fans also like", "related", 1)):
+                                 ("Playlists", "playlists", 1), ("Fans also like", "related", 1)):
             items = data.get(key) or []
             if not items:
                 continue
@@ -4457,7 +4511,7 @@ class App:
                 self._H["cb"][tag] = toggle
                 c.create_text(x1 - 4 * sc, hy + 14 * sc, text="Show less" if expanded else "Show all  →",
                               anchor="e", fill=T["dim"], font=self._font(13, True), tags=("btn", tag))
-        if not songs and not any(data.get(k) for k in ("albums", "singles", "related")):
+        if not songs and not any(data.get(k) for k in ("albums", "singles", "playlists", "related")):
             c.create_text(x0, y, text="Nothing to show for this artist yet.", anchor="nw", fill=T["dim"],
                           font=self._font(14))
             y += int(40 * sc)
