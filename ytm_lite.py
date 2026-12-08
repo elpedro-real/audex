@@ -5992,18 +5992,30 @@ class App:
                 me = (yt.get_account_info() or {}).get("accountName") or ""
             except Exception:
                 log("account info failed\n" + traceback.format_exc())
-            out = []
-            for p in yt.get_library_playlists(limit=200):
+            mine, others, seen = [], [], set()
+            try:
+                rows = yt.get_library_playlists(limit=200) or []
+            except Exception:
+                log("library playlists failed\n" + traceback.format_exc())
+                rows = []
+            for p in rows:
                 pid = p.get("playlistId")
-                if not pid or pid in ("LM", "SE") or pid.startswith("RD"):
+                if not pid or pid in ("LM", "SE") or pid.startswith("RD") or pid in seen:
                     continue
+                seen.add(pid)
                 a = p.get("author")
                 a = ", ".join(x.get("name", "") for x in a if isinstance(x, dict)) if isinstance(a, list) else (a or "")
-                # playlists you saved from other people can't be changed: keep only your own (when we can tell)
-                if me and a and a != me:
-                    continue
-                out.append((pid, p.get("title") or "Playlist"))
-            return out
+                # we can't always tell which are yours (the owner name isn't always your account name), so list
+                # them all: yours first, and YouTube's answer tells us if one can't be changed
+                (mine if not a or not me or a == me else others).append((pid, p.get("title") or "Playlist"))
+            # playlists pinned / saved in YTM Lite too (e.g. one opened from a link that isn't in the library)
+            for x in self.s.get("saved") or []:
+                pid = x.get("id")
+                if x.get("kind") == "playlist" and pid and pid not in seen and pid != "LM" and not pid.startswith("RD"):
+                    seen.add(pid)
+                    others.append((pid, x.get("title") or "Playlist"))
+            log(f"add-to-playlist: {len(mine)} of yours, {len(others)} other playlists (account: {me or '?'})")
+            return mine + others
 
         def done(lst):
             self._my_pl = (time.time(), lst)
@@ -6021,6 +6033,8 @@ class App:
 
         def show(lst):
             entries = [("＋  New playlist…", lambda: self.new_playlist(items))]
+            if not lst:
+                entries.append(("     (no playlists found in your account)", lambda: None))
             if lst:
                 entries.append(("-", None))
                 entries += [(short(title, 40), lambda p=pid, t=title: self.add_to_playlist(p, t, items))
@@ -6041,7 +6055,8 @@ class App:
             ok, added, r = res
             if not ok:
                 log(f"add_playlist_items failed: {str(r)[:400]}")
-                self.toast(f"YouTube Music didn't accept that (is “{short(title, 30)}” your own playlist?)", 6000)
+                self.toast(f"YouTube Music won't let you change “{short(title, 30)}”. Only playlists you made "
+                           "can be edited (use Queue → Save as playlist to make your own copy).", 8000)
                 return
             what = short(items[0].get("title"), 34) if len(vids) == 1 else f"{len(vids)} songs"
             if added == 0:
@@ -6051,7 +6066,13 @@ class App:
             if self.coll and self.coll["item"].get("id") == pid and self.page == "collection":
                 self.open_collection(self.coll["item"])   # we're looking at it: show the new song
 
-        self.task(work, done, fail=lambda m: self.toast(f"Couldn't add to playlist: {m}", 6000))
+        def fail(m):
+            if any(k in m.lower() for k in ("403", "forbidden", "permission", "not allowed")):
+                done((False, 0, m))
+            else:
+                self.toast(f"Couldn't add to playlist: {m}", 6000)
+
+        self.task(work, done, fail)
 
     def new_playlist(self, items=None):
         if self._need_account():
