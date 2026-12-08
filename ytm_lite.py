@@ -375,6 +375,10 @@ def draw_icon(name, color, size=24, scale=2):
             d.line([P(.14, k), P(x1, k)], fill=c, width=w)
         d.line([P(.74, .54), P(.74, .88)], fill=c, width=w)
         d.line([P(.57, .71), P(.91, .71)], fill=c, width=w)
+    elif name == "download":
+        d.line([P(.5, .12), P(.5, .62)], fill=c, width=w)
+        d.line([P(.29, .43), P(.5, .64), P(.71, .43)], fill=c, width=w, joint="curve")
+        d.line([P(.16, .68), P(.16, .86), P(.84, .86), P(.84, .68)], fill=c, width=w, joint="curve")
     elif name == "trash":
         d.line([P(.18, .26), P(.82, .26)], fill=c, width=w)
         d.line([P(.4, .16), P(.6, .16)], fill=c, width=w)
@@ -1174,6 +1178,227 @@ class Resolver:
             self.errors[vid] = repr(e)
             log(f"resolve {vid} error: {e!r}")
         return None
+
+
+# ---------------------------------------------------------------- MP3 downloads
+def safe_name(text):
+    """A file name Windows accepts."""
+    t = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", text or "")
+    t = re.sub(r"\s+", " ", t).strip().rstrip(". ")
+    if t.upper().split(".")[0] in {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | \
+            {f"LPT{i}" for i in range(1, 10)}:
+        t = "_" + t
+    return t[:140] or "song"
+
+
+def default_download_dir():
+    home = os.path.expanduser("~")
+    base = os.path.join(home, "Downloads")
+    return os.path.join(base if os.path.isdir(base) else home, "YTM Lite")
+
+
+def open_in_folder(path):
+    """Show a file (selected) or a folder in Explorer / the file manager."""
+    try:
+        if IS_WIN:
+            if os.path.isfile(path):
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            else:
+                os.startfile(path)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open",
+                              path if os.path.isdir(path) else os.path.dirname(path)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        log(f"open folder failed: {e!r}")
+
+
+def id3_tag(title="", artist="", album="", cover=None):
+    """An ID3v2.3 tag (title, artist, album, front cover) to put in front of an MP3."""
+    def frame(fid, data):
+        return fid.encode() + struct.pack(">I", len(data)) + b"\x00\x00" + data
+    body = b""
+    for fid, val in (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TSSE", "YTM Lite")):
+        if val:
+            body += frame(fid, b"\x01" + str(val).encode("utf-16"))
+    if cover:
+        body += frame("APIC", b"\x00image/jpeg\x00\x03\x00" + cover)
+    body += b"\x00" * 512   # padding, so tag editors can change it in place
+    n = len(body)
+    return b"ID3\x03\x00\x00" + bytes(((n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127)) + body
+
+
+def encode_mp3(src, out, kbps=256):
+    """Re-encode any audio file to MP3 with the ffmpeg that's built into mpv (no separate ffmpeg needed)."""
+    mpv = find_exe("mpv")
+    if not mpv:
+        return "mpv was not found"
+    try:
+        r = subprocess.run([mpv, "--no-config", "--no-terminal", "--no-video", "--audio-display=no", "--ytdl=no",
+                            f"--o={out}", "--of=mp3", "--oac=libmp3lame", f"--oacopts=b={kbps * 1000}",
+                            "--ocopy-metadata=no", "--ofopts=id3v2_version=0", "--msg-level=all=error", src],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
+                           creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+    except Exception as e:
+        return repr(e)
+    if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) < 4096:
+        return (r.stdout + r.stderr).strip()[-300:] or f"mpv exit code {r.returncode}"
+    return None
+
+
+def cover_jpeg(url):
+    """Square 600px JPEG of a thumbnail, for the MP3's cover art."""
+    if not url:
+        return None
+    try:
+        r = requests.get(hires(url, 600), timeout=12)
+        r.raise_for_status()
+        im = Image.open(io.BytesIO(r.content)).convert("RGB")
+        w, h = im.size
+        if abs(w - h) > 4:   # video thumbnails are 16:9 with bars: keep the middle square
+            k = min(w, h)
+            im = im.crop(((w - k) // 2, (h - k) // 2, (w - k) // 2 + k, (h - k) // 2 + k))
+        im = im.resize((600, 600), Image.LANCZOS) if im.size[0] > 600 else im
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=90)
+        return b.getvalue()
+    except Exception as e:
+        log(f"cover art for download failed: {e!r}")
+        return None
+
+
+class Downloader:
+    """Saves songs as tagged MP3s, one after another, in the background. `report(event, track, info)` is
+    called from the worker thread with: start / progress (0..1) / done (path) / exists (path) / failed (msg)."""
+
+    def __init__(self, report):
+        self.report = report
+        self.q = queue.Queue()
+        self.pending = set()
+        self.lock = threading.Lock()
+        self.folder = default_download_dir()
+        self.total = self.finished = 0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def add(self, tracks):
+        n = 0
+        with self.lock:
+            if not self.pending:
+                self.total = self.finished = 0
+            for t in tracks:
+                if t and t.get("id") and t["id"] not in self.pending:
+                    self.pending.add(t["id"])
+                    self.q.put(dict(t))
+                    n += 1
+            self.total += n
+        return n
+
+    def target(self, t):
+        name = f"{t.get('artist')} - {t.get('title')}" if t.get("artist") else t.get("title")
+        return os.path.join(self.folder, safe_name(name) + ".mp3")
+
+    def _run(self):
+        while True:
+            t = self.q.get()
+            try:
+                ev, info = self._one(t)
+            except Exception as e:
+                log("download failed\n" + traceback.format_exc())
+                ev, info = "failed", str(e).splitlines()[0][:200] if str(e) else e.__class__.__name__
+            with self.lock:
+                self.pending.discard(t["id"])
+                self.finished += 1
+            self.report(ev, t, info)
+
+    def _one(self, t):
+        dest = self.target(t)
+        if os.path.isfile(dest):
+            return "exists", dest
+        os.makedirs(self.folder, exist_ok=True)
+        self.report("start", t, None)
+        tmp = tempfile.mkdtemp(prefix="ytmlite-dl-")
+        try:
+            src, err = self._fetch(t["id"], tmp)
+            if not src:
+                return "failed", err or "YouTube didn't send the audio"
+            self.report("progress", t, 1.0)
+            out = os.path.join(tmp, "out.mp3")
+            err = encode_mp3(src, out)
+            if err:   # no MP3 encoder: keep the original audio instead of nothing
+                log(f"mp3 encode failed ({err}); keeping the original audio")
+                dest = os.path.splitext(dest)[0] + os.path.splitext(src)[1]
+                shutil.move(src, dest)
+                return "done", dest
+            tag = id3_tag(t.get("title"), t.get("artist"), t.get("album"), cover_jpeg(t.get("thumb")))
+            part = dest + ".part"
+            with open(part, "wb") as f, open(out, "rb") as g:
+                f.write(tag)
+                shutil.copyfileobj(g, f)
+            os.replace(part, dest)
+            log(f"downloaded {t['id']} -> {dest}")
+            return "done", dest
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _fetch(self, vid, tmp):
+        """Download the best audio stream (anonymous first, the account only if YouTube asks for it)."""
+        url = f"https://music.youtube.com/watch?v={vid}"
+        last = [0.0]
+
+        def hook(d):
+            if d.get("status") == "downloading":
+                tot = d.get("total_bytes") or d.get("total_bytes_estimate")
+                if tot and time.time() - last[0] > 0.4:
+                    last[0] = time.time()
+                    self.report("progress", {"id": vid}, min(0.99, d.get("downloaded_bytes", 0) / tot))
+
+        def found():
+            fs = [os.path.join(tmp, f) for f in os.listdir(tmp) if f.startswith("src.") and not f.endswith(".part")]
+            return max(fs, key=os.path.getsize) if fs else None
+
+        err = None
+        ck = cookie_file()
+        try:
+            import yt_dlp
+            for c in (None, ck):
+                if c is not None and not (ck and Resolver.needs_account(err)):
+                    break
+                opts = {"quiet": True, "no_warnings": True, "noprogress": True, "logger": _QuietLog(),
+                        "format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True, "fixup": "never",
+                        "outtmpl": os.path.join(tmp, "src.%(ext)s"), "progress_hooks": [hook],
+                        "socket_timeout": 15, "retries": 3, "http_chunk_size": 10 * 1024 * 1024,
+                        "cachedir": os.path.join(DATA_DIR, "ytdlp-cache"),
+                        "extractor_args": {"youtube": {"skip": ["hls", "dash", "translated_subs"]}}}
+                if c:
+                    opts["cookiefile"] = c
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        ydl.download([url])
+                    if found():
+                        return found(), None
+                except Exception as e:
+                    err = str(e)
+                    log(f"download {vid} (built-in{', account' if c else ''}) failed: {err[-300:]}")
+        except ImportError:
+            pass
+        exe = find_exe("yt-dlp")
+        if exe:
+            for c in (None, ck):
+                if c is not None and not (ck and Resolver.needs_account(err)):
+                    break
+                try:
+                    r = subprocess.run([exe, "--no-playlist", "--no-warnings", "--no-progress", "-f",
+                                        "bestaudio[ext=m4a]/bestaudio/best", "--fixup", "never",
+                                        "-o", os.path.join(tmp, "src.%(ext)s")] + (["--cookies", c] if c else [])
+                                       + ["--", url], capture_output=True, text=True, encoding="utf-8",
+                                       errors="replace", timeout=600,
+                                       creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+                    if r.returncode == 0 and found():
+                        return found(), None
+                    err = r.stderr.strip()[-300:]
+                except Exception as e:
+                    err = repr(e)
+        return None, (err or "").splitlines()[-1][:200] if err else None
 
 
 def eq_filter(cfg):
@@ -3452,9 +3677,9 @@ class App:
             self.ic[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(total, total))
         return self.ic[key]
 
-    def icon_btn(self, master, name, cmd, size=20, color=None, box=36):
+    def icon_btn(self, master, name, cmd, size=20, color=None, box=36, radius=None):
         return ctk.CTkButton(master, text="", image=self.icon(name, color or T["dim"], size), width=box, height=box,
-                             corner_radius=box // 2, fg_color="transparent", hover_color=T["hover"], command=cmd)
+                             corner_radius=box // 2 if radius is None else radius, fg_color="transparent", hover_color=T["hover"], command=cmd)
 
     def pill(self, master, text, cmd, primary=False, icon=None):
         return ctk.CTkButton(master, text=text, command=cmd, height=38, corner_radius=19, font=self.f_bold,
@@ -3530,6 +3755,8 @@ class App:
             self.pages[name] = f
         self.toast_lbl = ctk.CTkLabel(self.main, text="", fg_color=T["card2"], corner_radius=14, text_color=T["fg"],
                                       font=self.f_body, height=40)
+        self._toast_action = None
+        self.toast_lbl.bind("<Button-1>", lambda e: self._toast_action and self._toast_action())
         self._build_panel()
         self._build_player()
         self.refresh_account_badge()
@@ -3775,9 +4002,10 @@ class App:
         self._update_anim()
         self._update_lyr()
 
-    def toast(self, text, ms=3200):
+    def toast(self, text, ms=3200, action=None):
         try:
-            self.toast_lbl.configure(text="   " + text + "   ")
+            self._toast_action = action
+            self.toast_lbl.configure(text="   " + text + "   ", cursor="hand2" if action else "")
             self.toast_lbl.place(relx=0.5, rely=1.0, anchor="s", y=-16)
             self.toast_lbl.lift()
             self.later("toast", ms, lambda: self.toast_lbl.place_forget())
@@ -4774,6 +5002,7 @@ class App:
         self.coll_save.pack(side="left")
         self.pill(btns, "Copy link", lambda: self.coll and self.copy_link(self.coll["item"]),
                   icon="link").pack(side="left", padx=8)
+        self.pill(btns, "Download", lambda: self.download_collection(), icon="download").pack(side="left")
         self.coll_list = ItemList(f, self, lambda i, it: self.play_collection(start=i), menu=self._item_menu,
                                   extra_heading="TIME")
         self.coll_list.pack(fill="both", expand=True)
@@ -4808,6 +5037,7 @@ class App:
                                                    ("-", None),
                                                    ("Add to playlist…", lambda: self.add_to_playlist_menu(it)),
                                                    ("Save to library", lambda: self.save_item(it)),
+                                                   ("Download MP3", lambda: self.download(it)),
                                                    ("Copy link", lambda: self.copy_link(it))],
                                on_delete=self._queue_remove)
         self.q_list.pack(fill="both", expand=True, pady=(12, 0))
@@ -5040,6 +5270,23 @@ class App:
         ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=T["faint"],
                      anchor="w").pack(fill="x", padx=22, pady=(6, 16))
 
+        # downloads
+        card = self.card(f)
+        card.pack(fill="x", pady=(12, 0))
+        ctk.CTkLabel(card, text="Downloads", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
+                                                                                               pady=(16, 2))
+        ctk.CTkLabel(card, text="Songs are saved as MP3 (256 kbps, with title, artist and cover art). Right-click a "
+                                "song → Download MP3, the ⬇ button in the player bar, or Ctrl+D.",
+                     font=self.f_small, text_color=T["dim"], anchor="w", justify="left",
+                     wraplength=760).pack(fill="x", padx=22, pady=(0, 8))
+        self.dl_dir_lbl = ctk.CTkLabel(card, text=self.download_dir(), font=self.f_body, text_color=T["fg"], anchor="w")
+        self.dl_dir_lbl.pack(fill="x", padx=22)
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(8, 18))
+        self.pill(row, "Change folder…", self.choose_download_dir, icon="download").pack(side="left")
+        self.pill(row, "Open folder", lambda: (os.makedirs(self.download_dir(), exist_ok=True),
+                                               open_in_folder(self.download_dir()))).pack(side="left", padx=8)
+
         # credits
         foot = ctk.CTkFrame(f, fg_color="transparent")
         foot.pack(fill="x", pady=(26, 22))
@@ -5151,13 +5398,19 @@ class App:
                                        anchor="w", height=18, cursor="hand2")
         self.now_artist.pack(anchor="w")
         self.now_artist.bind("<Button-1>", lambda e: self.go_to_artist(self.current()))
-        self.btn_like = self.icon_btn(left, "heart", self.toggle_like, size=17, box=34)
+        self.btn_like = self.icon_btn(left, "heart", self.toggle_like, size=17, box=34, radius=9)
         self.btn_like.pack(side="left")
         self.icon_btn(left, "addlist", lambda: self.add_to_playlist_menu(self.current()),
-                      size=17, box=34).pack(side="left")
+                      size=17, box=34, radius=9).pack(side="left")
+        self.btn_dl = self.icon_btn(left, "download", lambda: self.download(self.current()), size=17, box=34,
+                                    radius=9)
+        self.btn_dl.pack(side="left")
+        self.pl_left = left
 
         mid = ctk.CTkFrame(p, fg_color="transparent")
         mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.38)
+        self.pl_mid = mid
+        p.bind("<Configure>", lambda e: self.root.after_idle(self._fit_player_left), add="+")
         ctl = ctk.CTkFrame(mid, fg_color="transparent")
         ctl.pack()
         self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=17, box=34)
@@ -5239,6 +5492,7 @@ class App:
         r.bind_all("<Control-Up>", lambda e: self._vol_step(5))
         r.bind_all("<Control-Down>", lambda e: self._vol_step(-5))
         r.bind_all("<Control-m>", lambda e: self.toggle_overlay())
+        r.bind_all("<Control-d>", lambda e: None if typing(e) else self.download(self.current()))
         r.bind_all("<F11>", lambda e: self.toggle_chill())
         r.bind_all("<bracketleft>", lambda e: None if typing(e) else self.lyr_nudge(-0.5))
         r.bind_all("<bracketright>", lambda e: None if typing(e) else self.lyr_nudge(0.5))
@@ -5350,6 +5604,7 @@ class App:
                     if self.page == "collection" and self.coll and self.coll.get("owned") and item.get("svid")
                     and any(t is item or t.get("svid") == item.get("svid") for t in self.coll["tracks"]) else []) + [
                     ("Go to artist", lambda: self.go_to_artist(item)), save,
+                    ("Download MP3", lambda: self.download(item)),
                     ("Copy link", lambda: self.copy_link(item))]
         if item["kind"] == "artist":
             return [("Open", lambda: self.open_artist(item)), ("Copy link", lambda: self.copy_link(item))]
@@ -5357,6 +5612,7 @@ class App:
         return [("Open", lambda: self.open_collection(item)),
                 ("Play", lambda: self.play_item_collection(item)),
                 ("Shuffle play", lambda: self.play_item_collection(item, shuffle=True)), ("-", None), save,
+                ("Download all as MP3", lambda: self.download_collection(item)),
                 ("Copy link", lambda: self.copy_link(item))] + (
                 [("-", None), ("Delete playlist…", lambda: self.delete_playlist(item))] if own else [])
 
@@ -5366,6 +5622,100 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append(link_for(item))
         self.toast("Link copied")
+
+    def _fit_player_left(self):
+        """Keep the song info + buttons left of the play controls: shorten the title / artist to fit, and only
+        drop the download button on very narrow windows."""
+        try:
+            room = self.pl_mid.winfo_x() - 22
+            if room <= 1:
+                return
+            title, artist = getattr(self, "_now_text", ("Nothing playing", "Pick a song to start"))
+            if not self.btn_dl.winfo_manager():
+                self.btn_dl.pack(side="left")
+            labels = ((self.now_title, title, 24), (self.now_artist, artist, 32))
+            for lbl, full, n in labels:
+                lbl.configure(text=short(full, n))
+            self.pl_left.update_idletasks()
+            for lbl, full, n in labels:
+                while n > 8 and self.pl_left.winfo_reqwidth() > room:
+                    n -= 2
+                    lbl.configure(text=short(full, n))
+                    self.pl_left.update_idletasks()
+            if self.pl_left.winfo_reqwidth() > room:
+                self.btn_dl.pack_forget()
+        except (tk.TclError, AttributeError):
+            pass
+
+    # ------------------------------------------------ MP3 downloads
+    def download_dir(self):
+        return self.s.get("download_dir") or default_download_dir()
+
+    def download(self, items, what=None):
+        """Save songs as MP3 files in the downloads folder (Settings → Downloads)."""
+        tracks = [t for t in (items if isinstance(items, list) else [items]) if t and t.get("kind", "song") == "song"
+                  and t.get("id")]
+        if not tracks:
+            self.toast("Nothing to download")
+            return
+        if not hasattr(self, "dl"):
+            self.dl = Downloader(lambda ev, t, info: self.ui.put(("call", lambda: self._dl_event(ev, t, info))))
+        self.dl.folder = self.download_dir()
+        if len(tracks) == 1 and os.path.isfile(self.dl.target(tracks[0])):
+            p = self.dl.target(tracks[0])
+            self.toast(f"Already downloaded: {os.path.basename(p)}  ·  click to show", 5000,
+                       action=lambda: open_in_folder(p))
+            return
+        n = self.dl.add(tracks)
+        if not n:
+            self.toast("Already downloading")
+        elif len(tracks) == 1:
+            self.toast(f"Downloading “{short(tracks[0]['title'], 40)}”…")
+        else:
+            self.toast(f"Downloading {n} songs{(' from ' + short(what, 30)) if what else ''}…")
+
+    def download_collection(self, item=None):
+        if item is None:
+            if self.coll and self.coll["tracks"]:
+                self.download([dict(t) for t in self.coll["tracks"]], self.coll["item"].get("title"))
+            return
+        self.toast("Loading " + short(item.get("title"), 40) + "…")
+        self.task(lambda: self.fetch_collection(item["kind"], item["id"]),
+                  lambda data: self.download(data["tracks"], item.get("title")))
+
+    def _dl_event(self, ev, t, info):
+        dl = self.dl
+        many = dl.total > 1
+        pos = f"{min(dl.finished + 1, dl.total)}/{dl.total}  " if many else ""
+        if ev == "progress":
+            cur = getattr(self, "_dl_cur", None)
+            if cur and cur.get("id") == t.get("id"):
+                self.toast(f"⬇  {pos}{short(cur['title'], 40)}  {int(info * 100)}%", 8000)
+        elif ev == "start":
+            self._dl_cur = t
+            self.toast(f"⬇  {pos}{short(t['title'], 40)}…", 8000)
+        elif ev in ("done", "exists"):
+            p = info
+            if dl.pending:
+                return
+            if many:
+                self.toast(f"Downloaded {dl.total} songs to {dl.folder}  ·  click to open", 7000,
+                           action=lambda: open_in_folder(dl.folder))
+            else:
+                self.toast(("Already downloaded: " if ev == "exists" else "Saved ") + os.path.basename(p)
+                           + "  ·  click to show", 7000, action=lambda: open_in_folder(p))
+        elif ev == "failed":
+            if "antivirus" in str(info).lower():
+                info = "your antivirus blocked it"
+            self.toast(f"Couldn't download “{short(t.get('title'), 30)}”: {info}", 7000)
+
+    def choose_download_dir(self):
+        from tkinter import filedialog
+        d = filedialog.askdirectory(parent=self.root, initialdir=self.download_dir(),
+                                    title="Where should downloaded songs go?")
+        if d:
+            self._set("download_dir", os.path.normpath(d))
+            self.dl_dir_lbl.configure(text=self.download_dir())
 
     # ------------------------------------------------ collections
     def fetch_collection(self, kind, cid):
@@ -5987,8 +6337,10 @@ class App:
 
     def _refresh_now(self):
         t = self.current()
-        self.now_title.configure(text=short(t["title"], 24) if t else "Nothing playing")
-        self.now_artist.configure(text=short(t.get("artist") or " ", 32) if t else "Pick a song to start")
+        self._now_text = ((t["title"], t.get("artist") or " ") if t else ("Nothing playing", "Pick a song to start"))
+        self.now_title.configure(text=short(self._now_text[0], 24))
+        self.now_artist.configure(text=short(self._now_text[1], 32))
+        self.root.after_idle(self._fit_player_left)
         self.t_pos.configure(text="0:00" if t else "0:00")
         self.t_dur.configure(text=(t.get("dur") or "0:00") if t else "0:00")
         self.root.title(f"{t['title']} · {APP}" if t else APP)
@@ -6928,7 +7280,7 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
             "panel_on": False, "lyr_offsets": {}, "overlay_size": "Medium", "overlay_w": None,
             "overlay_h": None,
-            "discord_rpc": True, "discord_app_id": "",
+            "discord_rpc": True, "discord_app_id": "", "download_dir": None,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -7217,6 +7569,12 @@ def selftest():
         bad = r.returncode != 0 or "rror" in out or "Disabling filter" in out
         log(f"sound chain render: {'FAIL' if bad else 'OK'} rc={r.returncode} {out.strip()[:400]}")
         ok = ok and not bad
+        tmpd = tempfile.mkdtemp()
+        out = os.path.join(tmpd, "t.mp3")
+        err = encode_mp3("av://lavfi:sine=frequency=440:duration=3", out)
+        log(f"mp3 encoder: {'OK ' + str(os.path.getsize(out)) + ' bytes' if not err else 'FAIL ' + err}")
+        ok = ok and not err
+        shutil.rmtree(tmpd, ignore_errors=True)
     except Exception:
         ok = False
         log("mpv: FAIL\n" + traceback.format_exc())

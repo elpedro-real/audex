@@ -29,6 +29,7 @@ Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer 
 - 🎛️ **Studio EQ**: 10 bands, bass and treble, presets and your own saved curves.
 - 🎨 **24 themes**, from Neon and OLED to Sakura and Paper.
 - ❤️ **Your account** (optional): your playlists and Liked songs; **make playlists, add or remove songs** and save your queue as a playlist, and it all shows up on YouTube Music. The ♥ button syncs too.
+- ⬇️ **Download as MP3**: one click saves a song (or a whole playlist / album) to your PC as an MP3 with title, artist and cover art, straight into Downloads\YTM Lite.
 - 🎧 **Discord status**: shows "Listening to YTM Lite" on your profile with the album art, song, artist and a live progress bar, like Spotify (can be turned off in Settings).
 - 🪶 **Light**: about 100 MB as one file, nothing to install, and it keeps playing in the tray when you close the window.
 
@@ -70,6 +71,7 @@ Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer 
 | Ctrl + K or Ctrl + F | Search |
 | Ctrl + L | Paste a link into Library |
 | Ctrl + M | Overlay on / off |
+| Ctrl + D | Download the current song as MP3 |
 | F11 | Chill mode |
 | [ / ] | Lyrics earlier / later |
 | Ctrl + Shift + O, Ctrl + Shift + Space | Overlay and play / pause from any app, even in games |
@@ -79,6 +81,8 @@ Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer 
 
 <br>
 
+- **Download songs as MP3**: right-click any song → *Download MP3*, press the ⬇ button in the player bar or **Ctrl+D**. Playlists and albums have a *Download* button (or right-click → *Download all as MP3*). Files are 256 kbps MP3s with title, artist, album and cover art, saved to `Downloads\YTM Lite` (change it in Settings → Downloads). Click the "Saved" message to show the file.
+- **Expired sign-in is detected**: if YouTube stops accepting your account, YTM Lite says so and asks you to connect again, instead of showing "HTTP 401".
 - **Artist pages**: open any artist to see their top songs, albums, singles & EPs and similar artists, with Play / Shuffle / Radio. Get there from search, Home, a song's right-click menu ("Go to artist"), or by clicking the artist name in the player bar.
 - **Overlay sizes**: Small, Medium, Large or Huge (right-click the overlay or Settings), and drag its edges to resize it: the right edge for width, the bottom edge for height (thin it down to a slim bar with just the song, current lyric and controls). Text now fits whatever the size.
 - **Fixed: songs not playing when signed in** (it kept switching to the next song). Songs are now looked up without your account, which is what works; the account is only used when YouTube asks for it (age-restricted songs, bot checks). A song that fails to start is now counted as a failure, so it stops with a message after 3 instead of cycling through the queue. YouTube lyrics work again when signed in.
