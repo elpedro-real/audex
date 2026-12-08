@@ -1,9 +1,83 @@
+<div align="center">
+
+<img src="docs/logo.png" width="96" alt="YTM Lite logo">
+
 # YTM Lite
 
-A lightweight desktop player for **YouTube Music**. It's a native app, not a browser tab, so it uses a fraction of the RAM.
+**A fast, lightweight desktop player for YouTube Music.**<br>
+Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer and a mini overlay.
 
+<br>
 
-## What's new
+<a href="https://github.com/elpedro-real/ytm-lite/releases/download/latest/YTM-Lite.exe"><img src="docs/download.png" width="380" alt="Download YTM Lite for Windows"></a>
+
+<sub>Windows 10 / 11 &nbsp;·&nbsp; free &nbsp;·&nbsp; <a href="../../releases/tag/latest">release page</a></sub>
+
+<br><br>
+
+<img src="docs/now-playing.png" width="860" alt="Now Playing">
+
+</div>
+
+## Features
+
+- 🎵 **All of YouTube Music**: search songs, albums, artists and playlists, or paste any YouTube / YouTube Music link.
+- 👤 **Artist pages**: top songs, albums, singles and similar artists.
+- 🎤 **Synced lyrics** with word-by-word karaoke highlighting, and a per-song sync nudge if they're early or late.
+- 🌙 **Chill mode**: a full-screen view with a clock, big cover art or sliding lyrics (F11).
+- 🪟 **Overlay**: an always-on-top mini player for games and work. Four sizes, and you can drag it to any width or thinness.
+- 🎛️ **Studio EQ**: 10 bands, bass and treble, presets and your own saved curves.
+- 🎨 **24 themes**, from Neon and OLED to Sakura and Paper.
+- ❤️ **Your account** (optional): your playlists and Liked songs, and the ♥ button syncs with YouTube Music.
+- 🪶 **Light**: about 100 MB as one file, nothing to install, and it keeps playing in the tray when you close the window.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td><img src="docs/home.png" alt="Home"><p align="center"><sub><b>Home</b>: your mixes and quick picks</sub></p></td>
+    <td><img src="docs/artist.png" alt="Artist page"><p align="center"><sub><b>Artist pages</b></sub></p></td>
+  </tr>
+  <tr>
+    <td><img src="docs/lyrics.png" alt="Lyrics"><p align="center"><sub><b>Synced lyrics</b> with karaoke highlight</sub></p></td>
+    <td><img src="docs/chill.png" alt="Chill mode"><p align="center"><sub><b>Chill mode</b> (full screen)</sub></p></td>
+  </tr>
+  <tr>
+    <td><img src="docs/equalizer.png" alt="Equalizer"><p align="center"><sub><b>Studio EQ</b></sub></p></td>
+    <td><img src="docs/themes.png" alt="Themes"><p align="center"><sub><b>24 themes</b></sub></p></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/sakura.png" alt="Sakura theme with the overlay"><p align="center"><sub><b>Sakura theme</b> with the overlay in the corner</sub></p></td>
+  </tr>
+</table>
+
+## Getting started
+
+1. **[Download YTM-Lite.exe](https://github.com/elpedro-real/ytm-lite/releases/download/latest/YTM-Lite.exe)** and run it. It's one file; keep it wherever you like.
+2. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**. This shows up because the app isn't code-signed (that costs money), not because something is wrong.
+3. Search for anything, or connect your YouTube Music account in **Settings** to see your own playlists.
+
+> If your antivirus blocks it, YTM Lite tells you which folder to allow. Everything it stores lives in `%APPDATA%\YTM Lite` and `%LOCALAPPDATA%\YTM Lite`.
+
+### Shortcuts
+
+| Key | Action |
+|---|---|
+| Space | Play / pause |
+| Ctrl + → / ← | Next / previous |
+| Ctrl + ↑ / ↓ | Volume |
+| Ctrl + K or Ctrl + F | Search |
+| Ctrl + L | Paste a link into Library |
+| Ctrl + M | Overlay on / off |
+| F11 | Chill mode |
+| [ / ] | Lyrics earlier / later |
+| Ctrl + Shift + O, Ctrl + Shift + Space | Overlay and play / pause from any app, even in games |
+
+<details>
+<summary><b>What's new</b></summary>
+
+<br>
+
 - **Artist pages**: open any artist to see their top songs, albums, singles & EPs and similar artists, with Play / Shuffle / Radio. Get there from search, Home, a song's right-click menu ("Go to artist"), or by clicking the artist name in the player bar.
 - **Overlay sizes**: Small, Medium, Large or Huge (right-click the overlay or Settings), and drag its edges to resize it: the right edge for width, the bottom edge for height (thin it down to a slim bar with just the song, current lyric and controls). Text now fits whatever the size.
 - **Fixed: songs not playing when signed in** (it kept switching to the next song). Songs are now looked up without your account, which is what works; the account is only used when YouTube asks for it (age-restricted songs, bot checks). A song that fails to start is now counted as a failure, so it stops with a message after 3 instead of cycling through the queue. YouTube lyrics work again when signed in.
@@ -37,58 +111,31 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 - **Overlay**: a floating always-on-top mini player (Overlay button, Ctrl+M, tray menu or **Ctrl+Shift+O from anywhere**). Drag it, scroll to change volume, right-click for opacity.
 - **Global hotkeys**: Ctrl+Shift+Space play/pause, Ctrl+Shift+→/← next/previous, and keyboard media keys.
 
-## Download (Windows)
+</details>
 
-Go to the **[latest release](../../releases/tag/latest)**, download **YTM-Lite.exe** and run it. It's a single file: mpv and yt-dlp are packed inside and unpacked once to `%LOCALAPPDATA%\YTM Lite\bin` on first start.
-Nothing else needs installing. If Windows says "Windows protected your PC", click **More info → Run anyway**. This happens because the app isn't code-signed.
+<details>
+<summary><b>Run from source, build it yourself, troubleshooting</b></summary>
 
-## Features
-
-- **Search** songs, videos, **people's playlists** and **albums**, all from YouTube Music's own search.
-- **Paste any YouTube or YouTube Music link** (song, playlist, album or mix) into the search box to open it, or on the Library page to save it.
-- **Library**: save anything with right-click → *Save to library*, or the ♥ button on a playlist.
-- **Your account**: connect it to see your own playlists and Liked songs. On music.youtube.com press F12 → Network, filter `prettyPrint`, play a song, right-click a `player?…` line → Copy → Copy as cURL, and paste it on the Account page.
-- **10-band equalizer** with presets: Bass Boost, Rock, Pop, Vocal, Electronic, Hip-Hop, Jazz, Classical, Loudness, Late Night and more.
-- **System tray**: closing the window keeps the music playing next to the clock. Click the tray icon to reopen; right-click it for Play/Pause, Next, Previous or Quit. You can turn this off on the Account page.
-- **Mini player**: a small always-on-top bar (button at the bottom right, or Ctrl+M).
-- **Autoplay** continues with similar songs when the queue runs out. Shuffle and repeat (all / one) are also available.
-- Settings, saved items and the login are stored in `%APPDATA%\YTM Lite`.
-
-### Shortcuts
-| Key | Action |
-|---|---|
-| Space | Play / pause |
-| Ctrl + → / ← | Next / previous |
-| Ctrl + ↑ / ↓ | Volume |
-| Ctrl + F | Search |
-| Ctrl + L | Paste a link into Library |
-| Ctrl + M | Mini player |
-
-## Why it's light
-
-- The UI is native (Tk); there's no web engine.
-- Audio comes from **mpv** with video decoding turned off and a 6 MiB buffer instead of mpv's default 150 MiB.
-- Only the audio stream is downloaded.
-
-## How the exe is built
-
-Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It:
-1. downloads `mpv.exe` and `yt-dlp.exe` and packs them into a single `YTM Lite.exe` with PyInstaller,
-2. (on first start the exe unpacks them once to `%LOCALAPPDATA%\YTM Lite\bin`),
-3. runs a self-test and a screenshot tour of the real UI (the screenshots go to the `screenshots` branch),
-4. publishes `YTM-Lite.exe` as the `latest` release.
-
-You can also build it yourself on Windows: install Python, then double-click `build_windows.bat`.
-
-## Run from source (any OS)
+### Run from source (any OS)
 
 You need Python 3.9+ and mpv (`brew install mpv` / `sudo apt install mpv python3-tk`). Then:
+
 ```
 pip install -r requirements.txt
 python ytm_lite.py
 ```
 
-## Troubleshooting
+### How the exe is built
 
-- **Songs won't play:** the exe updates yt-dlp automatically on start. If you run from source, use `pip install -U yt-dlp`.
-- **Something broke:** check `%APPDATA%\YTM Lite\ytm_lite.log` and `mpv.log`.
+Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It packs mpv and yt-dlp into one `YTM Lite.exe` with PyInstaller, runs a self-test and a screenshot tour of the real UI, and publishes the exe as the `latest` release. To build it yourself on Windows, install Python, then double-click `build_windows.bat`.
+
+### Troubleshooting
+
+- **Songs won't play:** YTM Lite shows the reason (bot check, region lock, connection). The details are in `%APPDATA%\YTM Lite\ytm_lite.log` and `mpv.log`.
+- **Uninstall:** delete the exe and the two `YTM Lite` folders mentioned above.
+
+</details>
+
+<br>
+
+<p align="center"><sub>Made with ♥ by Pedro &nbsp;·&nbsp; Discord: <b>pedrosalt</b></sub></p>
