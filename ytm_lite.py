@@ -6328,7 +6328,8 @@ class App:
                "state": clip(artist or "YouTube Music", 128),
                "assets": {"large_image": thumb},
                "buttons": [{"label": "Listen on YouTube Music",
-                            "url": f"https://music.youtube.com/watch?v={t['id']}"}],
+                            "url": f"https://music.youtube.com/watch?v={t['id']}"},
+                           {"label": "Get YTM Lite (free)", "url": GITHUB_URL}],   # max 2 buttons, 32 chars each
                "_id": t["id"], "_start": start}
         if album and album.lower() not in (song.lower(), (t.get("title") or "").lower()):
             act["assets"]["large_text"] = clip(album, 128)   # third line: only when it adds something
