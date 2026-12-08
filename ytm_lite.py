@@ -6742,7 +6742,7 @@ def screenshot_tour(outdir):
     from PIL import ImageGrab
     os.makedirs(outdir, exist_ok=True)
     s = load_settings()
-    s["geometry"] = "1180x740+8+8"
+    s["geometry"] = "1012x704+4+4"   # the build machine's screen is 1024x768 with a taskbar at the bottom
     s["theme"] = "Neon"
     root = make_root(s["theme"])
     app = App(root, s)
