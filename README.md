@@ -28,7 +28,7 @@ Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer 
 - 🪟 **Overlay**: an always-on-top mini player for games and work. Four sizes, and you can drag it to any width or thinness.
 - 🎛️ **Studio EQ**: 10 bands, bass and treble, presets and your own saved curves.
 - 🎨 **24 themes**, from Neon and OLED to Sakura and Paper.
-- ❤️ **Your account** (optional): your playlists and Liked songs, and the ♥ button syncs with YouTube Music.
+- ❤️ **Your account** (optional): your playlists and Liked songs; **make playlists, add or remove songs** and save your queue as a playlist, and it all shows up on YouTube Music. The ♥ button syncs too.
 - 🎧 **Discord status**: shows "Listening to YTM Lite" on your profile with the album art, song, artist and a live progress bar, like Spotify (can be turned off in Settings).
 - 🪶 **Light**: about 100 MB as one file, nothing to install, and it keeps playing in the tray when you close the window.
 

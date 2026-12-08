@@ -370,6 +370,11 @@ def draw_icon(name, color, size=24, scale=2):
     elif name == "refresh":
         d.arc(box(.16, .16, .84, .84), 30, 320, fill=c, width=w)
         d.polygon([P(.86, .14), P(.88, .44), P(.6, .36)], fill=c)
+    elif name == "addlist":
+        for k, x1 in ((.22, .62), (.42, .62), (.62, .42)):
+            d.line([P(.14, k), P(x1, k)], fill=c, width=w)
+        d.line([P(.74, .54), P(.74, .88)], fill=c, width=w)
+        d.line([P(.57, .71), P(.91, .71)], fill=c, width=w)
     elif name == "trash":
         d.line([P(.18, .26), P(.82, .26)], fill=c, width=w)
         d.line([P(.4, .16), P(.6, .16)], fill=c, width=w)
@@ -1240,6 +1245,7 @@ def track_from(item, thumb=None):
     return {
         "kind": "song",
         "aid": aid or "",
+        "svid": item.get("setVideoId") or "",
         "id": item["videoId"],
         "title": item.get("title") or "Unknown",
         "artist": artists or item.get("author") or "",
@@ -4778,9 +4784,12 @@ class App:
         self.link_entry.pack(side="left", fill="x", expand=True)
         self.link_entry.bind("<Return>", lambda e: self.add_link())
         self.pill(row, "Save link", self.add_link, primary=True, icon="link").pack(side="left", padx=(10, 0))
-        self.lib_tab = self.segmented(f, ["Saved", "From your account"], lambda v: self.refresh_library())
+        tabs = ctk.CTkFrame(f, fg_color="transparent")
+        tabs.pack(fill="x", pady=(14, 12))
+        self.lib_tab = self.segmented(tabs, ["Saved", "From your account"], lambda v: self.refresh_library())
         self.lib_tab.set("Saved")
-        self.lib_tab.pack(anchor="w", pady=(14, 12))
+        self.lib_tab.pack(side="left")
+        self.pill(tabs, "New playlist", lambda: self.new_playlist(), icon="addlist").pack(side="right")
         self.lib_list = ItemList(f, self, self._activate_item, menu=self._item_menu, on_delete=self._lib_delete)
         self.lib_list.pack(fill="both", expand=True)
 
@@ -4789,10 +4798,13 @@ class App:
         top.pack(fill="x")
         self.heading(top, "Queue", "Double-click to jump, Delete to remove.").pack(side="left")
         self.pill(top, "Clear", self.clear_queue, icon="trash").pack(side="right", anchor="s")
+        self.pill(top, "Save as playlist", lambda: self.queue and self.new_playlist(list(self.queue)),
+                  icon="addlist").pack(side="right", anchor="s", padx=(0, 8))
         self.q_list = ItemList(f, self, lambda i, it: self.play_index(i), extra_heading="TIME",
                                menu=lambda i, it: [("Play", lambda: self.play_index(i)),
                                                    ("Remove from queue", lambda: self._queue_remove(i)),
                                                    ("-", None),
+                                                   ("Add to playlist…", lambda: self.add_to_playlist_menu(it)),
                                                    ("Save to library", lambda: self.save_item(it)),
                                                    ("Copy link", lambda: self.copy_link(it))],
                                on_delete=self._queue_remove)
@@ -5139,6 +5151,8 @@ class App:
         self.now_artist.bind("<Button-1>", lambda e: self.go_to_artist(self.current()))
         self.btn_like = self.icon_btn(left, "heart", self.toggle_like, size=17, box=34)
         self.btn_like.pack(side="left")
+        self.icon_btn(left, "addlist", lambda: self.add_to_playlist_menu(self.current()),
+                      size=17, box=34).pack(side="left")
 
         mid = ctk.CTkFrame(p, fg_color="transparent")
         mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.38)
@@ -5329,14 +5343,20 @@ class App:
             return [("Play", lambda: self.play_now(item)), ("Start radio", lambda: self.start_radio(item)),
                     ("Play next", lambda: self.enqueue(item, nxt=True)),
                     ("Add to queue", lambda: self.enqueue(item)), ("-", None),
+                    ("Add to playlist…", lambda: self.add_to_playlist_menu(item))] + (
+                    [("Remove from this playlist", lambda: self.remove_from_playlist(item))]
+                    if self.page == "collection" and self.coll and self.coll.get("owned") and item.get("svid")
+                    and any(t is item or t.get("svid") == item.get("svid") for t in self.coll["tracks"]) else []) + [
                     ("Go to artist", lambda: self.go_to_artist(item)), save,
                     ("Copy link", lambda: self.copy_link(item))]
         if item["kind"] == "artist":
             return [("Open", lambda: self.open_artist(item)), ("Copy link", lambda: self.copy_link(item))]
+        own = item.get("own") and item["kind"] == "playlist"
         return [("Open", lambda: self.open_collection(item)),
                 ("Play", lambda: self.play_item_collection(item)),
                 ("Shuffle play", lambda: self.play_item_collection(item, shuffle=True)), ("-", None), save,
-                ("Copy link", lambda: self.copy_link(item))]
+                ("Copy link", lambda: self.copy_link(item))] + (
+                [("-", None), ("Delete playlist…", lambda: self.delete_playlist(item))] if own else [])
 
     def copy_link(self, item):
         if not item:
@@ -5403,7 +5423,7 @@ class App:
         title = "Liked songs" if cid == "LM" else (p.get("title") or "Playlist")
         sub = " · ".join(x for x in (author, f"{p.get('trackCount') or len(tracks)} songs",
                                      p.get("duration") or "") if x)
-        return {"kind": "playlist", "id": cid, "title": title, "artist": author,
+        return {"kind": "playlist", "id": cid, "title": title, "artist": author, "owned": bool(p.get("owned")),
                 "dur": f"{len(tracks)} songs", "thumb": thumb, "sub": sub, "tracks": tracks}
 
     def open_collection(self, item):
@@ -5415,7 +5435,8 @@ class App:
         def done(data):
             if self.coll is not target:
                 return
-            target.update(tracks=data["tracks"], sub=data.get("sub", ""), loading=False)
+            target.update(tracks=data["tracks"], sub=data.get("sub", ""), loading=False,
+                          owned=bool(data.get("owned")) and item["id"] != "LM")
             target["item"].update({k: data[k] for k in ("title", "artist", "dur", "thumb") if data.get(k)})
             self.update_saved(target["item"])
             self._render_collection()
@@ -5542,13 +5563,20 @@ class App:
         def work():
             items = [{"kind": "playlist", "id": "LM", "title": "Liked songs", "artist": "Auto playlist",
                       "dur": "Playlist", "thumb": None}]
+            me = ""
+            try:
+                me = (self.yt().get_account_info() or {}).get("accountName") or ""
+            except Exception:
+                pass
             for p in self.yt().get_library_playlists(limit=200):
                 pid = p.get("playlistId")
                 if not pid or pid == "LM":
                     continue
                 cnt = p.get("count")
+                a = author_of(p)
                 items.append({"kind": "playlist", "id": pid, "title": p.get("title") or "Playlist",
-                              "artist": author_of(p), "dur": f"{cnt} songs" if cnt else "Playlist",
+                              "artist": a, "dur": f"{cnt} songs" if cnt else "Playlist",
+                              "own": bool(me) and a == me,
                               "thumb": pick_thumb(p.get("thumbnails"), 200)})
             return items
 
@@ -5935,6 +5963,157 @@ class App:
             self.btn_like.configure(image=self.icon("heart", T["accent"] if on else T["faint"], 16))
         except tk.TclError:
             pass
+
+    # ------------------------------------------------ your YouTube Music playlists
+    def _need_account(self):
+        if self.authed:
+            return False
+        self.toast("Connect your YouTube Music account in Settings to make playlists", 5000)
+        return True
+
+    def _ask_text(self, prompt, title):
+        dlg = ctk.CTkInputDialog(text=prompt, title=title,
+                                 fg_color=T["card"], button_fg_color=T["accent"],
+                                 button_hover_color=mix(T["accent"], T["fg"], .2), button_text_color=T["on_accent"],
+                                 entry_fg_color=T["card2"], entry_text_color=T["fg"], text_color=T["fg"])
+        return (dlg.get_input() or "").strip()
+
+    def my_playlists(self, cb, fresh=False):
+        """Your own (editable) playlists as [(id, title)], cached for a minute."""
+        c = self.__dict__.get("_my_pl")
+        if c and not fresh and time.time() - c[0] < 60:
+            cb(c[1])
+            return
+
+        def work():
+            yt = self.yt()
+            me = ""
+            try:
+                me = (yt.get_account_info() or {}).get("accountName") or ""
+            except Exception:
+                log("account info failed\n" + traceback.format_exc())
+            out = []
+            for p in yt.get_library_playlists(limit=200):
+                pid = p.get("playlistId")
+                if not pid or pid in ("LM", "SE") or pid.startswith("RD"):
+                    continue
+                a = p.get("author")
+                a = ", ".join(x.get("name", "") for x in a if isinstance(x, dict)) if isinstance(a, list) else (a or "")
+                # playlists you saved from other people can't be changed: keep only your own (when we can tell)
+                if me and a and a != me:
+                    continue
+                out.append((pid, p.get("title") or "Playlist"))
+            return out
+
+        def done(lst):
+            self._my_pl = (time.time(), lst)
+            cb(lst)
+
+        self.task(work, done, fail=lambda m: self.toast(f"Couldn't load your playlists: {m}", 5000))
+
+    def add_to_playlist_menu(self, items, x=None, y=None):
+        """Popup: "New playlist…" plus your playlists. items = one or more songs."""
+        items = [i for i in (items if isinstance(items, list) else [items]) if i and i.get("id")]
+        if not items or self._need_account():
+            return
+        if x is None:
+            x, y = self.root.winfo_pointerx(), self.root.winfo_pointery()
+
+        def show(lst):
+            entries = [("＋  New playlist…", lambda: self.new_playlist(items))]
+            if lst:
+                entries.append(("-", None))
+                entries += [(short(title, 40), lambda p=pid, t=title: self.add_to_playlist(p, t, items))
+                            for pid, title in lst[:30]]
+            self.popup_menu(entries, x, y)
+        self.my_playlists(show)
+
+    def add_to_playlist(self, pid, title, items):
+        vids = list(dict.fromkeys(i["id"] for i in items))
+
+        def work():
+            r = self.yt().add_playlist_items(pid, vids, duplicates=True)   # True = skip songs already in it
+            ok = isinstance(r, dict) and "SUCCEEDED" in str(r.get("status", ""))
+            added = len([x for x in (r.get("playlistEditResults") or []) if x]) if ok else 0
+            return ok, added, r
+
+        def done(res):
+            ok, added, r = res
+            if not ok:
+                log(f"add_playlist_items failed: {str(r)[:400]}")
+                self.toast(f"YouTube Music didn't accept that (is “{short(title, 30)}” your own playlist?)", 6000)
+                return
+            what = short(items[0].get("title"), 34) if len(vids) == 1 else f"{len(vids)} songs"
+            if added == 0:
+                self.toast(f"Already in {short(title, 34)}", 3500)
+            else:
+                self.toast(f"Added {what} to {short(title, 34)}", 3500)
+            if self.coll and self.coll["item"].get("id") == pid and self.page == "collection":
+                self.open_collection(self.coll["item"])   # we're looking at it: show the new song
+
+        self.task(work, done, fail=lambda m: self.toast(f"Couldn't add to playlist: {m}", 6000))
+
+    def new_playlist(self, items=None):
+        if self._need_account():
+            return
+        name = self._ask_text("Name for the new playlist\n(it's private: change that on YouTube Music any time)",
+                              "New playlist")[:150]
+        if not name:
+            return
+        vids = list(dict.fromkeys(i["id"] for i in (items or []) if i and i.get("id")))
+
+        def work():
+            r = self.yt().create_playlist(name, "Made with YTM Lite", privacy_status="PRIVATE",
+                                          video_ids=vids or None)
+            if not isinstance(r, str):
+                raise RuntimeError(str(r)[:200])
+            return r
+
+        def done(pid):
+            self._my_pl = None
+            self.toast(f"Created “{short(name, 34)}”" + (f" with {len(vids)} song{'s' if len(vids) > 1 else ''}"
+                                                       if vids else "") + " on YouTube Music", 4500)
+            if self.page == "library":
+                self.refresh_library()
+
+        self.task(work, done, fail=lambda m: self.toast(f"Couldn't create the playlist: {m}", 6000))
+
+    def remove_from_playlist(self, item):
+        c = self.coll
+        if not (c and c.get("owned") and item.get("svid")):
+            return
+        pid, title = c["item"]["id"], c["item"].get("title") or "playlist"
+
+        def work():
+            r = self.yt().remove_playlist_items(pid, [{"videoId": item["id"], "setVideoId": item["svid"]}])
+            if "SUCCEEDED" not in str(r):
+                raise RuntimeError(str(r)[:200])
+
+        def done(_):
+            if self.coll is c:
+                c["tracks"] = [t for t in c["tracks"] if t.get("svid") != item["svid"]]
+                self._render_collection()
+            self.toast(f"Removed from {short(title, 34)}")
+
+        self.task(work, done, fail=lambda m: self.toast(f"Couldn't remove it: {m}", 6000))
+
+    def delete_playlist(self, item):
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP, f"Delete “{item.get('title')}” from your YouTube Music account?\n\n"
+                                        "This can't be undone.", icon="warning"):
+            return
+
+        def done(_):
+            self._my_pl = None
+            self.unsave_item(item) if self.is_saved(item) else None
+            self.toast("Playlist deleted")
+            if self.page == "library":
+                self.refresh_library()
+            elif self.page == "collection" and self.coll and self.coll["item"].get("id") == item["id"]:
+                self.show("library")
+
+        self.task(lambda: self.yt().delete_playlist(item["id"]), done,
+                  fail=lambda m: self.toast(f"Couldn't delete it: {m}", 6000))
 
     def toggle_like(self):
         t = self.current()
