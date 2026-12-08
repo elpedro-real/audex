@@ -19,6 +19,8 @@ import random
 import re
 import shutil
 import socket
+import struct
+import uuid
 import subprocess
 import sys
 import tempfile
@@ -431,6 +433,9 @@ def write_ico(path, c1="#00e5ff", c2="#a855ff"):
 
 GITHUB_URL = "https://github.com/elpedro-real/ytm-lite"
 DISCORD = "pedrosalt"
+# Discord Rich Presence ("Listening to YTM Lite"): the Application ID from discord.com/developers/applications.
+# It is public (every Rich Presence app ships one); empty = the feature is off.
+DISCORD_APP_ID = ""
 
 
 def placeholder_cover(px):
@@ -541,6 +546,143 @@ def eq_response(freqs, gains, bass=0.0, treble=0.0, fs=48000):
             db += 20 * math.log10(max(1e-9, abs((b0 + b1 * z1 + b2 * z2) / (a0 + a1 * z1 + a2 * z2))))
         out.append(db)
     return out
+
+
+# ---------------------------------------------------------------- discord
+class DiscordRPC:
+    """Discord Rich Presence over Discord's local IPC pipe, like Spotify's "Listening to" card.
+    Runs on its own thread; set() just stores the wanted activity (None clears it). If Discord isn't running
+    it quietly retries every 20 s."""
+
+    def __init__(self, client_id):
+        self.cid = str(client_id)
+        self.want = None
+        self.sent = "nothing yet"
+        self.stop = False
+        self.io = None
+        self.no_sdt = False      # older Discord: doesn't know status_display_type
+        self.last_try = 0.0
+        self.ev = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def set(self, activity):
+        self.want = activity
+        self.ev.set()
+
+    def close(self):
+        self.want = None
+        self.stop = True
+        self.ev.set()
+
+    # -- protocol: little-endian opcode + length, then JSON
+    def _write(self, op, obj):
+        data = json.dumps(obj).encode("utf-8")
+        self.io[0](struct.pack("<II", op, len(data)) + data)
+
+    def _read(self):
+        def exact(n):
+            buf = b""
+            while len(buf) < n:
+                chunk = self.io[1](n - len(buf))
+                if not chunk:
+                    raise ConnectionError("Discord closed the connection")
+                buf += chunk
+            return buf
+        op, n = struct.unpack("<II", exact(8))
+        return op, json.loads(exact(n).decode("utf-8", "replace") or "{}")
+
+    def _paths(self):
+        if IS_WIN:
+            return [rf"\\?\pipe\discord-ipc-{i}" for i in range(10)]
+        dirs = [os.environ.get(k) for k in ("XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP")] + ["/tmp"]
+        out = []
+        for d in filter(None, dirs):
+            for sub in ("", "app/com.discordapp.Discord", "snap.discord", ".flatpak/com.discordapp.Discord/xdg-run"):
+                out += [os.path.join(d, sub, f"discord-ipc-{i}") for i in range(10)]
+        return out
+
+    def _connect(self):
+        for p in self._paths():
+            try:
+                if IS_WIN:
+                    f = open(p, "r+b", buffering=0)
+                    self.io = (f.write, f.read, f.close)
+                else:
+                    if not os.path.exists(p):
+                        continue
+                    sk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    sk.settimeout(10)
+                    sk.connect(p)
+                    self.io = (sk.sendall, sk.recv, sk.close)
+            except OSError:
+                continue
+            try:
+                self._write(0, {"v": 1, "client_id": self.cid})
+                op, msg = self._read()
+                if op == 1 and msg.get("evt") == "READY":
+                    log("discord: connected")
+                    self.sent = "nothing yet"
+                    return True
+                log(f"discord: handshake refused: {str(msg)[:200]}")
+            except Exception as e:
+                log(f"discord: handshake failed: {e!r}")
+            self._disconnect()
+        return False
+
+    def _disconnect(self):
+        if self.io:
+            try:
+                self.io[2]()
+            except Exception:
+                pass
+        self.io = None
+
+    def _send(self, activity):
+        if activity and self.no_sdt:
+            activity = {k: v for k, v in activity.items() if k != "status_display_type"}
+        self._write(1, {"cmd": "SET_ACTIVITY", "args": {"pid": os.getpid(), "activity": activity},
+                        "nonce": str(uuid.uuid4())})
+        while True:
+            op, msg = self._read()
+            if op == 2:
+                raise ConnectionError(f"Discord closed: {msg}")
+            if msg.get("cmd") == "SET_ACTIVITY" or msg.get("evt") == "ERROR":
+                break
+        if msg.get("evt") == "ERROR":
+            err = str(msg.get("data"))[:300]
+            if activity and "status_display_type" in activity and not self.no_sdt:
+                self.no_sdt = True
+                log("discord: retrying without status_display_type")
+                return self._send(activity)
+            log(f"discord: activity rejected: {err}")
+
+    def _run(self):
+        while True:
+            self.ev.wait(20)
+            self.ev.clear()
+            if self.stop:
+                if self.io:
+                    try:
+                        self._send(None)
+                    except Exception:
+                        pass
+                self._disconnect()
+                return
+            want = self.want
+            if want == self.sent:
+                continue
+            if not self.io:
+                if time.time() - self.last_try < 15:
+                    continue   # Discord isn't running: try again on the next 20 s wake-up
+                self.last_try = time.time()
+                if not self._connect():
+                    continue
+            try:
+                self._send(want)
+                self.sent = want
+            except Exception as e:
+                log(f"discord: lost connection ({e!r})")
+                self._disconnect()
 
 
 # ---------------------------------------------------------------- mpv
@@ -3132,6 +3274,10 @@ class App:
         if self.s.get("overlay_on"):
             self.root.after(400, self.toggle_overlay)
         self.root.after(80, self._pump)
+        self.rpc = None
+        self._rpc_last = None
+        self._rpc_quiet = 0.0
+        self._rpc_setup()
         self.root.after(10000, self._idle_check)
 
     # ------------------------------------------------ settings / ytmusic / tasks
@@ -4842,10 +4988,14 @@ class App:
                                    lambda: self._set("close_to_tray", bool(self.sw_tray.get())))
         self.sw_auto = self.switch(card, "Autoplay similar songs when the queue ends",
                                    lambda: self._set("autoplay", bool(self.sw_auto.get())))
-        for sw, key in ((self.sw_tray, "close_to_tray"), (self.sw_auto, "autoplay")):
+        self.sw_rpc = self.switch(card, "Show what I'm listening to on Discord (album art, song, progress)",
+                                  lambda: (self._set("discord_rpc", bool(self.sw_rpc.get())), self._rpc_setup()))
+        for sw, key in ((self.sw_tray, "close_to_tray"), (self.sw_auto, "autoplay"), (self.sw_rpc, "discord_rpc")):
             if self.s[key]:
                 sw.select()
             sw.pack(anchor="w", padx=22, pady=4)
+        if not self._rpc_id():
+            self.sw_rpc.configure(state="disabled")
         ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=T["faint"],
                      anchor="w").pack(fill="x", padx=22, pady=(6, 16))
 
@@ -6110,6 +6260,68 @@ class App:
             self._awake = want
             keep_awake(want)
 
+    # ------------------------------------------------ Discord "Listening to YTM Lite"
+    def _rpc_id(self):
+        return str(self.s.get("discord_app_id") or DISCORD_APP_ID or "").strip()
+
+    def _rpc_setup(self):
+        on = bool(self.s.get("discord_rpc")) and bool(self._rpc_id())
+        if on and not self.rpc:
+            self.rpc = DiscordRPC(self._rpc_id())
+            self._rpc_last = None
+            self.root.after(1500, self._rpc_tick)
+        elif not on and self.rpc:
+            self.rpc.close()
+            self.rpc = None
+
+    def _rpc_activity(self):
+        t = self.current()
+        if not t:
+            return None
+        if not self.playing:
+            # paused clears it (like Spotify); short gaps while the next song loads don't
+            if time.time() - self._rpc_quiet > 4 or (self._rpc_last or {}).get("_id") != t["id"]:
+                return None
+            return self._rpc_last
+        self._rpc_quiet = time.time()
+        dur = self.dur or _secs(t.get("dur")) or 0
+        start = time.time() - max(0.0, self.est_pos())
+
+        def clip(x, n):
+            x = (x or "").strip()
+            x = x if len(x) <= n else x[:n - 1] + "…"
+            return x if len(x) >= 2 else (x + "  ")[:2]
+        thumb = hires(t.get("thumb"), 512) if t.get("thumb") else ""
+        if not thumb.startswith("https://") or len(thumb) > 250:
+            thumb = f"https://i.ytimg.com/vi/{t['id']}/hqdefault.jpg"
+        act = {"type": 2, "status_display_type": 2,       # "Listening to <song title>" in the member list
+               "details": clip(t.get("title"), 128),
+               "state": clip(t.get("artist") or "YouTube Music", 128),
+               "assets": {"large_image": thumb, "large_text": clip(t.get("album") or t.get("title"), 128)},
+               "buttons": [{"label": "Listen on YouTube Music",
+                            "url": f"https://music.youtube.com/watch?v={t['id']}"}],
+               "_id": t["id"], "_start": start}
+        if dur:
+            act["timestamps"] = {"start": int(start * 1000), "end": int((start + dur) * 1000)}
+        return act
+
+    def _rpc_tick(self):
+        if not self.rpc:
+            return
+        try:
+            act = self._rpc_activity()
+            last = self._rpc_last
+            changed = (act is None) != (last is None) or (
+                act is not None and (act["_id"] != last["_id"]
+                                     or abs(act["_start"] - last["_start"]) > 2.5        # seeked
+                                     or ("timestamps" in act) != ("timestamps" in last)))  # length now known
+            if changed:
+                self._rpc_last = act
+                self.rpc.set({k: v for k, v in act.items() if not k.startswith("_")} if act else None)
+        except Exception:
+            log("discord tick failed\n" + traceback.format_exc())
+        self.root.after(1000, self._rpc_tick)
+
     def _idle_check(self):
         if IS_WIN:  # diagnostics: Windows stops drawing images/text when a process runs out of GDI handles
             try:
@@ -6313,6 +6525,8 @@ class App:
     def quit(self):
         self.save_settings(True)
         keep_awake(False)
+        if self.rpc:
+            self.rpc.close()   # clears "Listening to" right away instead of when Discord notices we're gone
         if self.chill:
             self.chill.destroy()
         if self.overlay:
@@ -6422,6 +6636,7 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
             "panel_on": False, "lyr_offsets": {}, "overlay_size": "Medium", "overlay_w": None,
             "overlay_h": None,
+            "discord_rpc": True, "discord_app_id": "",
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
