@@ -1066,9 +1066,11 @@ def track_from(item, thumb=None):
     if not item or not item.get("videoId"):
         return None
     artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []) if a.get("name"))
+    aid = next((a.get("id") for a in (item.get("artists") or []) if a.get("id")), None)
     album = item.get("album")
     return {
         "kind": "song",
+        "aid": aid or "",
         "id": item["videoId"],
         "title": item.get("title") or "Unknown",
         "artist": artists or item.get("author") or "",
@@ -2670,14 +2672,26 @@ class ChillMode:
 
 
 # ---------------------------------------------------------------- floating overlay
+OVERLAY_SIZES = {"Small": 0.82, "Medium": 1.0, "Large": 1.25, "Huge": 1.55}
+OVERLAY_BASE_W = 420
+
+
 class Overlay:
-    """Always-on-top, borderless, rounded, semi-transparent mini player you can drag anywhere."""
+    """Always-on-top, borderless, rounded, semi-transparent mini player you can drag anywhere.
+    Four size presets (right-click or Settings); drag the right edge to make it wider or narrower."""
 
     def __init__(self, app):
         self.app = app
         sc = app.sc
         s = app.s
         r = app.root
+        z = self.z = OVERLAY_SIZES.get(s.get("overlay_size"), 1.0)
+        self.bw = self._clamp_w(s.get("overlay_w") or OVERLAY_BASE_W * z)
+        self._resizing = None
+
+        def Z(v):
+            return max(1, int(round(v * z)))
+        self.Z = Z
         self.key = mix(T["card"], "#000000", .5)
         if self.key in (T["card"], T["bg"], T["card2"]):
             self.key = "#010203"
@@ -2692,45 +2706,59 @@ class Overlay:
                 w.attributes("-transparentcolor", self.key)
         except tk.TclError:
             pass
-        card = self.card = ctk.CTkFrame(w, fg_color=T["card"], bg_color=self.key, corner_radius=20, border_width=1,
-                                        border_color=mix(T["card"], T["accent"], .45), width=420, height=104)
+        card = self.card = ctk.CTkFrame(w, fg_color=T["card"], bg_color=self.key, corner_radius=Z(20), border_width=1,
+                                        border_color=mix(T["card"], T["accent"], .45), width=int(self.bw),
+                                        height=Z(104))
         card.pack(fill="both", expand=True)
         card.pack_propagate(False)
-        inner = ctk.CTkFrame(card, fg_color="transparent")
-        inner.pack(fill="both", expand=True, padx=12, pady=(10, 6))
-        self.cover = ctk.CTkLabel(inner, text="", width=64, height=64)
+        inner = self.inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=Z(12), pady=(Z(10), Z(6)))
+        self.cover = ctk.CTkLabel(inner, text="", width=Z(64), height=Z(64))
         self.cover.pack(side="left")
         ctl = ctk.CTkFrame(inner, fg_color="transparent")
         ctl.pack(side="right")
         mid = ctk.CTkFrame(inner, fg_color="transparent")
-        mid.pack(side="left", fill="both", expand=True, padx=(12, 6))
-        self.title = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=HEAD, size=14, weight="bold"),
-                                  text_color=T["fg"], anchor="w", height=20)
+        mid.pack(side="left", fill="both", expand=True, padx=(Z(12), Z(6)))
+        self.title = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=HEAD, size=Z(14), weight="bold"),
+                                  text_color=T["fg"], anchor="w", height=Z(20))
         self.title.pack(fill="x")
-        self.artist = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=FONT, size=11), text_color=T["dim"],
-                                   anchor="w", height=16)
+        self.artist = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=FONT, size=Z(11)), text_color=T["dim"],
+                                   anchor="w", height=Z(16))
         self.artist.pack(fill="x")
-        self.nextl = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=FONT, size=11), text_color=T["faint"],
-                                  anchor="w", height=15)
-        self.viz = tk.Canvas(mid, bg=T["card"], highlightthickness=0, height=int(22 * sc))
+        self.nextl = ctk.CTkLabel(mid, text="", font=ctk.CTkFont(family=FONT, size=Z(11)), text_color=T["faint"],
+                                  anchor="w", height=Z(15))
+        _mw = {}
+
+        def _mid_cfg(e):
+            if e.width > 60 and _mw.get("w") != e.width:
+                _mw["w"] = e.width
+                app.later("ov-refit", 30, self._refit)
+        mid.bind("<Configure>", _mid_cfg, add="+")
+        self.viz = tk.Canvas(mid, bg=T["card"], highlightthickness=0, height=int(22 * sc * z))
         self.viz.pack(fill="x", pady=(4, 0))
         self.vbars = None
-        on_resize(self.viz, self._make_bars)
+        _vz = {}
+
+        def _viz_cfg(e):   # not on_resize: it skips anything under 20 px tall, and Small is 18
+            if e.width > 20 and e.height > 4 and _vz.get("s") != (e.width, e.height):
+                _vz["s"] = (e.width, e.height)
+                self._make_bars()
+        self.viz.bind("<Configure>", _viz_cfg)
         top = ctk.CTkFrame(ctl, fg_color="transparent")
         top.pack(anchor="e")
-        app.icon_btn(top, "expand", self._open_app, size=12, box=22).pack(side="left")
-        app.icon_btn(top, "close", app.toggle_overlay, size=12, box=22).pack(side="left")
+        app.icon_btn(top, "expand", self._open_app, size=Z(12), box=Z(22)).pack(side="left")
+        app.icon_btn(top, "close", app.toggle_overlay, size=Z(12), box=Z(22)).pack(side="left")
         row = ctk.CTkFrame(ctl, fg_color="transparent")
-        row.pack(pady=(2, 0))
-        app.icon_btn(row, "prev", app.prev, size=16, color=T["fg"], box=30).pack(side="left")
+        row.pack(pady=(Z(2), 0))
+        app.icon_btn(row, "prev", app.prev, size=Z(16), color=T["fg"], box=Z(30)).pack(side="left")
         self.play = ctk.CTkLabel(row, text="", cursor="hand2")
-        self.play.pack(side="left", padx=2)
+        self.play.pack(side="left", padx=Z(2))
         self.play.bind("<Button-1>", lambda e: app.toggle())
-        app.icon_btn(row, "next", app.next, size=16, color=T["fg"], box=30).pack(side="left")
-        self.prog = tk.Canvas(card, bg=T["card"], highlightthickness=0, height=max(3, int(3 * sc)))
-        self.prog.pack(fill="x", padx=18, pady=(0, 9))
-        self.prog_bg = self.prog.create_line(0, 1, 1, 1, fill=T["card2"], width=3 * sc, capstyle="round")
-        self.prog_fg = self.prog.create_line(0, 1, 1, 1, fill=T["accent"], width=3 * sc, capstyle="round")
+        app.icon_btn(row, "next", app.next, size=Z(16), color=T["fg"], box=Z(30)).pack(side="left")
+        self.prog = tk.Canvas(card, bg=T["card"], highlightthickness=0, height=max(3, int(3 * sc * z)))
+        self.prog.pack(fill="x", padx=Z(18), pady=(0, Z(9)))
+        self.prog_bg = self.prog.create_line(0, 1, 1, 1, fill=T["card2"], width=3 * sc * z, capstyle="round")
+        self.prog_fg = self.prog.create_line(0, 1, 1, 1, fill=T["accent"], width=3 * sc * z, capstyle="round")
         self._play_state = None
         self.set_playing(False)
         for wd in (card, inner, mid, self.title, self.artist, self.cover, self.viz, self.prog):
@@ -2739,11 +2767,13 @@ class Overlay:
             wd.bind("<ButtonRelease-1>", self._stop, add="+")
             wd.bind("<Button-3>", self._menu, add="+")
             wd.bind("<MouseWheel>", lambda e: app._vol_step(4 if e.delta > 0 else -4), add="+")
+            wd.bind("<Motion>", self._hover_edge, add="+")
+            wd.bind("<Leave>", lambda e: self._resizing or self.win.configure(cursor=""), add="+")
         pos = s.get("overlay_pos")
         sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
-        W, H = int(420 * sc), int(104 * sc)
+        W, H = int(self.bw * sc), int(120 * z * sc)
         if pos and 0 <= pos[0] < sw - 40 and 0 <= pos[1] < sh - 40:
-            x, y = pos
+            x, y = min(pos[0], sw - W), min(pos[1], sh - H)   # a bigger size must still fit on screen
         else:
             x, y = sw - W - int(24 * sc), sh - H - int(72 * sc)
         w.geometry(f"+{int(x)}+{int(y)}")
@@ -2757,7 +2787,7 @@ class Overlay:
         if wdt < 20:
             self.vbars = None
             return
-        n = 26
+        n = max(18, min(64, int(wdt / (7.5 * self.app.sc))))   # bar spacing stays the same at any width
         cols = [mix(T["accent"], T["accent2"], abs(i / (n - 1) - .5) * 2) for i in range(n)]
         self.vbars = Bars(self.viz, (0, 1, wdt, hgt - 1), n, cols, below=.6,
                           below_colours=[mix(T["card"], x, .35) for x in cols], width=.5)
@@ -2784,33 +2814,117 @@ class Overlay:
             return
         self._line = around
         if around and around[1]:
-            self.artist.configure(text="♪ " + short(around[1], 36), text_color=T["accent"])
-            self.nextl.configure(text=short(around[2], 44) if around[2] else "")
+            self._put(self.artist, "♪ " + around[1], 11, text_color=T["accent"])
+            self._put(self.nextl, around[2] or "", 11)
             if not self.nextl.winfo_ismapped():
                 self.nextl.pack(fill="x", after=self.artist)
-                self.card.configure(height=120)
+                self._fit_height(120)
         else:
             t = self.app.current()
-            self.artist.configure(text=short(t.get("artist", "") if t else "Nothing playing", 40), text_color=T["dim"])
+            self._put(self.artist, t.get("artist", "") if t else "Nothing playing", 11, text_color=T["dim"])
             if self.nextl.winfo_ismapped():
                 self.nextl.pack_forget()
-                self.card.configure(height=104)
+                self._fit_height(104)
 
     def refresh(self):
         t = self.app.current()
         self._line = None
-        self.title.configure(text=short(t["title"] if t else "YTM Lite", 26))
-        self.artist.configure(text=short(t.get("artist", "") if t else "Nothing playing", 40))
-        self.app._set_cover(self.cover, t.get("thumb") if t else None, 64)
+        self._put(self.title, t["title"] if t else "YTM Lite", 14, True)
+        self._put(self.artist, t.get("artist", "") if t else "Nothing playing", 11)
+        self.app._set_cover(self.cover, t.get("thumb") if t else None, self.Z(64))
+
+    def _fit_height(self, base):
+        """Small sizes: text lines don't shrink quite as much as the rest, so grow to fit the content."""
+        try:
+            self.inner.update_idletasks()
+            need = (self.inner.winfo_reqheight() + self.prog.winfo_reqheight()) / self.app.sc + self.Z(25) + 2
+        except tk.TclError:
+            need = 0
+        self.card.configure(height=int(max(self.Z(base), need)))
+
+    def _put(self, label, text, size, bold=False, **kw):
+        """Set a label's text cut to the room it really has (re-fitted whenever the overlay changes width)."""
+        self.__dict__.setdefault("_texts", {})[label] = (text, size, bold)
+        label.configure(text=self._fit(text, size, bold), **kw)
+        self._trim(label)
+
+    def _trim(self, label):
+        """Font measuring can be off by a few pixels (symbols like ♪ come from a fallback font):
+        check what the label really asks for and shorten until it fits."""
+        try:
+            room = self.title.master.winfo_width()
+            inner = label._label
+        except (tk.TclError, AttributeError):
+            return
+        if room < 60:
+            return
+        txt = label.cget("text")
+        for _ in range(40):
+            if inner.winfo_reqwidth() <= room or len(txt) < 4:
+                break
+            txt = txt.rstrip("…")[:-1].rstrip() + "…"
+            label.configure(text=txt)
+
+    def _fit(self, text, size, bold=False):
+        a, z = self.app, self.z
+        try:
+            room = self.title.master.winfo_width() - 6 * a.sc
+        except (tk.TclError, AttributeError):
+            room = 0
+        if room < 60:   # not laid out yet: estimate (card minus cover, padding and the buttons)
+            room = (self.bw - 64 * z - 42 * z - 160 * z) * a.sc
+        font = (HEAD if bold else FONT, -max(8, int(round(self.Z(size) * a.sc))), "bold" if bold else "normal")
+        return a._fit(text or "", font, max(40, room))
+
+    def _refit(self):
+        for label, (text, size, bold) in list(self.__dict__.get("_texts", {}).items()):
+            try:
+                label.configure(text=self._fit(text, size, bold))
+                self._trim(label)
+            except tk.TclError:
+                pass
+
+    def _clamp_w(self, w):
+        return max(320 * self.z, min(1100 * self.z, float(w)))
+
+    def _on_edge(self, e):
+        try:
+            right = self.card.winfo_rootx() + self.card.winfo_width()
+        except tk.TclError:
+            return False
+        return 0 <= right - e.x_root <= 14 * self.app.sc
+
+    def _hover_edge(self, e):
+        if not self._resizing:
+            self.win.configure(cursor="sb_h_double_arrow" if self._on_edge(e) else "")
 
     def _start(self, e):
         self._dx, self._dy = e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y()
+        self._resizing = (e.x_root, self.bw) if self._on_edge(e) else None
 
     def _move(self, e):
+        if self._resizing:
+            x0, w0 = self._resizing
+            w = self._clamp_w(w0 + (e.x_root - x0) / self.app.sc)
+            if abs(w - self.bw) >= 2:
+                self.bw = w
+                self.card.configure(width=int(w))
+                sw = self.win.winfo_screenwidth()
+                x = self.win.winfo_x()
+                if x + w * self.app.sc > sw:   # keep it on screen while it grows
+                    self.win.geometry(f"+{int(max(0, sw - w * self.app.sc))}+{self.win.winfo_y()}")
+            return
         self.win.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
 
     def _stop(self, e):
-        self.app.s["overlay_pos"] = [self.win.winfo_x(), self.win.winfo_y()]
+        if self._resizing:
+            self._resizing = None
+            self.win.configure(cursor="")
+            self.app.s["overlay_w"] = round(self.bw)
+            self.refresh()   # re-fits the text; the lyric line is redrawn on the next tick
+            self.app._update_lyr()
+        else:
+            self.app.s["overlay_pos"] = [self.win.winfo_x(), self.win.winfo_y()]
         self.app.save_settings()
 
     def _open_app(self):
@@ -2819,6 +2933,13 @@ class Overlay:
     def _menu(self, e):
         a = self.app
         items = [("Open YTM Lite", a.show_window), ("Play / Pause", a.toggle), ("Next", a.next), ("-", None)]
+        cur = a.s.get("overlay_size", "Medium")
+        for name in OVERLAY_SIZES:
+            items.append((("✓  " if name == cur else "     ") + f"Size: {name}",
+                          lambda n=name: a.set_overlay_size(n)))
+        if a.s.get("overlay_w"):
+            items.append(("     Reset width", lambda: a.set_overlay_size(cur)))
+        items.append(("-", None))
         for pct in (100, 90, 80, 65):
             items.append((f"Opacity {pct}%", lambda p=pct: a.set_overlay_alpha(p / 100)))
         items += [("-", None), ("Close overlay", a.toggle_overlay)]
@@ -2884,6 +3005,10 @@ class App:
         self._awake = False
         self.idle = True
         self.home_mood = None
+        self.home_artist = None      # artist page, drawn on the Home canvas (no smearing)
+        self.artist_stack = []       # artists opened from an artist page, for Back
+        self._artist_back = "home"
+        self._home_frac = 0.0
         self.home_loading = False
         self._home_n = 0
 
@@ -3216,7 +3341,7 @@ class App:
                               width=44 if small else 0, corner_radius=11, font=self.f_bold, border_width=1,
                               border_color=T["side"], fg_color="transparent", hover_color=T["hover"],
                               text_color=T["dim"], image=self.icon(ic, T["dim"], 18),
-                              command=lambda k=key: self.show(k))
+                              command=lambda k=key: self.nav(k))
             b.pack(fill=None if small else "x", padx=12, pady=1)
             dot = None
             if key == "eq" and not small:
@@ -3348,6 +3473,13 @@ class App:
                     w.bind("<Button-1>", lambda e=None, k=j: self.play_index(k))
         except tk.TclError:
             pass
+
+    def nav(self, name):
+        if name == "home" and self.home_artist:
+            self.home_artist, self.artist_stack = None, []
+            self.render_home()
+            self.hc.yview_moveto(self._home_frac)
+        self.show(name)
 
     def show(self, name):
         if self.page and self.page != "collection":
@@ -3740,6 +3872,9 @@ class App:
         c.delete("all")
         self._hc_gen += 1
         H = self._H = {"cb": {}, "items": {}, "hover": {}}
+        if self.home_artist:
+            self._render_artist(W, frac)
+            return
         pad = int(24 * sc)
         x0, x1 = pad, W - pad
         y = int(20 * sc)
@@ -3901,26 +4036,366 @@ class App:
         else:
             self.open_collection(it)
 
+    # ---- artist page
     def open_artist(self, it):
-        self.toast("Loading " + short(it.get("title"), 40) + "…")
+        if not it or not it.get("id"):
+            return
+        if self.home_artist:
+            if self.home_artist["item"].get("id") == it["id"]:
+                self.show("home")
+                return
+            self.home_artist["frac"] = self.hc.yview()[0]
+            self.artist_stack.append(self.home_artist)
+        else:
+            self._artist_back = self.page if self.page not in (None, "collection") else "home"
+            if self.page == "collection":
+                self._artist_back = "collection"
+            self._home_frac = self.hc.yview()[0] if self.hc.find_all() else 0.0
+        st = self.home_artist = {"item": dict(it), "data": None, "img": None, "col": None, "frac": 0.0}
+        self.show("home")
+        self.hc.yview_moveto(0)
+        self.render_home()
+        aid = it["id"]
+
+        def album_items(sec, kind):
+            if not sec:
+                return []
+            rows = sec.get("results") or []
+            if sec.get("browseId") and sec.get("params"):
+                try:
+                    rows = self.yt().get_artist_albums(sec["browseId"], sec["params"], limit=60) or rows
+                except Exception:
+                    log("artist albums failed\n" + traceback.format_exc())
+            out = []
+            for r in rows:
+                bid = r.get("browseId")
+                if not bid:
+                    continue
+                kind_txt = r.get("type") or kind
+                sub = " · ".join(str(x) for x in (r.get("year"), kind_txt) if x)
+                out.append({"kind": "album", "id": bid, "title": r.get("title") or "Album", "artist": sub,
+                            "dur": str(r.get("year") or ""), "thumb": pick_thumb(r.get("thumbnails"), 300)})
+            return out
 
         def work():
-            a = self.yt().get_artist(it["id"])
-            bid = ((a.get("songs") or {}).get("browseId") or "")
-            return bid[2:] if bid.startswith("VL") else bid
-
-        def done(pid):
+            a = self.yt().get_artist(aid)
+            name = a.get("name") or it.get("title") or "Artist"
+            songs_sec = a.get("songs") or {}
+            songs = [t for t in (track_from(x) for x in songs_sec.get("results") or []) if t]
+            pid = songs_sec.get("browseId") or ""
+            pid = pid[2:] if pid.startswith("VL") else pid
             if pid:
-                self.open_collection({"kind": "playlist", "id": pid, "title": it.get("title") or "Artist",
-                                      "artist": "Top songs", "thumb": it.get("thumb")})
-            else:
-                self.show("search")
-                self.search_entry.delete(0, "end")
-                self.search_entry.insert(0, it.get("title") or "")
-                self.search_kind.set("Songs")
-                self.do_search()
+                try:   # the full "top songs" playlist: the artist page itself only lists 5
+                    more = [t for t in (track_from(x) for x in self.yt().get_playlist(pid, limit=40)
+                                        .get("tracks") or []) if t]
+                    if len(more) > len(songs):
+                        songs = more
+                except Exception:
+                    log("artist songs failed\n" + traceback.format_exc())
+            for t in songs:
+                t["aid"] = t.get("aid") or aid
+            related = []
+            for r in (a.get("related") or {}).get("results") or []:
+                if r.get("browseId"):
+                    subs = r.get("subscribers")
+                    related.append({"kind": "artist", "id": r["browseId"], "title": r.get("title") or "Artist",
+                                    "artist": f"{subs} subscribers" if subs else "Artist",
+                                    "thumb": pick_thumb(r.get("thumbnails"), 300)})
+            facts = []
+            if a.get("monthlyListeners"):
+                facts.append(f"{a['monthlyListeners']} monthly listeners")
+            if a.get("subscribers"):
+                facts.append(f"{a['subscribers']} subscribers")
+            if not facts and a.get("views"):
+                facts.append(a["views"])
+            return {"name": name, "facts": " · ".join(facts), "desc": (a.get("description") or "").strip(),
+                    "thumb": pick_thumb(a.get("thumbnails"), 600) or it.get("thumb"),
+                    "songs": songs, "songs_pid": pid, "albums": album_items(a.get("albums"), "Album"),
+                    "singles": album_items(a.get("singles"), "Single"), "related": related}
 
-        self.task(work, done)
+        def done(data):
+            if self.home_artist is not st:
+                return
+            st["data"] = data
+            st["item"].update({"title": data["name"], "thumb": data["thumb"] or st["item"].get("thumb")})
+            self.render_home()
+            url = hires(data["thumb"], 500) if data["thumb"] else None
+            if url:
+                def img():
+                    r = requests.get(url, timeout=10)
+                    r.raise_for_status()
+                    return square(Image.open(io.BytesIO(r.content)).convert("RGB")).resize((500, 500), Image.LANCZOS)
+
+                def got(im):
+                    if self.home_artist is st:
+                        st["img"], st["col"] = im, cover_colour(im)
+                        self.render_home()
+                self.task(img, got, fail=lambda m: None)
+            for t in data["songs"][:2]:
+                self.resolver.resolve(t["id"], prio=2)
+
+        def fail(m):
+            if self.home_artist is st:
+                st["data"] = {"error": m}
+                self.render_home()
+
+        self.task(work, done, fail)
+
+    def artist_back(self):
+        if self.artist_stack:
+            self.home_artist = self.artist_stack.pop()
+            self.render_home()
+            self.hc.yview_moveto(self.home_artist.get("frac", 0.0))
+            return
+        self.home_artist = None
+        back = self._artist_back
+        self.render_home()
+        self.hc.yview_moveto(self._home_frac)
+        if back and back != "home":
+            self.show(back)
+
+    def go_to_artist(self, t):
+        """Open the artist of a song: by id when we have it, otherwise look the name up."""
+        if not t:
+            return
+        name = re.split(r",| & | x | feat\.? | ft\.? ", t.get("artist") or "", flags=re.I)[0].strip()
+        if t.get("aid"):
+            self.open_artist({"kind": "artist", "id": t["aid"], "title": name or "Artist"})
+            return
+        if not name:
+            return
+        self.toast(f"Looking up {short(name, 40)}…", 1500)
+
+        def work():
+            for r in self.yt().search(name, filter="artists", limit=5):
+                if r.get("browseId"):
+                    return {"kind": "artist", "id": r["browseId"], "title": r.get("artist") or name,
+                            "thumb": pick_thumb(r.get("thumbnails"), 300)}
+            return None
+
+        self.task(work, lambda it: self.open_artist(it) if it else self.toast(f"Couldn't find {name}"))
+
+    def _hc_add(self, it, group):
+        n = len(self._H["items"]) + 1
+        self._H["items"][n] = (it, group)
+        return f"i{n}"
+
+    def _hc_rows(self, songs, x0, x1, y, max_rows=4, numbered=False):
+        """Song rows in a 2-3 column grid (Quick picks style). Returns the new y."""
+        c, sc, H = self.hc, self.sc, self._H
+        cols = 2 if (x1 - x0) / sc < 1150 else 3
+        gap = int(10 * sc)
+        rw = (x1 - x0 - gap * (cols - 1)) / cols
+        rh = int(64 * sc)
+        base_img = self._rr(rw, rh, int(14 * sc), mix(T["bg"], T["fg"], .03), T["line"])
+        hov_img = self._rr(rw, rh, int(14 * sc), mix(T["bg"], T["fg"], .08), mix(T["line"], T["fg"], .2))
+        cov = int(46 * sc)
+        shown = songs[:cols * max_rows]
+        for j, it in enumerate(shown):
+            # numbered lists read top-to-bottom per column, like a chart
+            if numbered:
+                per = (len(shown) + cols - 1) // cols
+                col, row = j // per, j % per
+            else:
+                col, row = j % cols, j // cols
+            rx = x0 + col * (rw + gap)
+            ry = y + row * (rh + gap)
+            tg = self._hc_add(it, songs)
+            bg_id = c.create_image(rx, ry, image=base_img, anchor="nw", tags=("it", tg))
+            H["hover"][int(tg[1:])] = ("row", bg_id, base_img, hov_img)
+            lx = rx + 9 * sc
+            if numbered:
+                c.create_text(lx + 11 * sc, ry + rh / 2, text=str(j + 1), fill=T["faint"], font=self._font(13, True),
+                              tags=("it", tg))
+                lx += 26 * sc
+            ci = c.create_image(lx, ry + (rh - cov) / 2, anchor="nw", tags=("it", tg))
+            self._hc_cover(ci, it.get("thumb"), cov)
+            tx = lx + cov + 12 * sc
+            c.create_text(rx + rw - 16 * sc, ry + rh / 2, text=it.get("dur") or "", anchor="e", fill=T["faint"],
+                          font=self._font(12), tags=("it", tg))
+            tw = rw - (tx - rx) - 70 * sc
+            c.create_text(tx, ry + rh / 2 - 2 * sc, text=self._fit(it.get("title"), self._font(13, True), tw),
+                          anchor="sw", fill=T["fg"], font=self._font(13, True), tags=("it", tg))
+            sub = it.get("album") if numbered and it.get("album") else (it.get("artist") or "")
+            c.create_text(tx, ry + rh / 2 + 1 * sc, text=self._fit(sub, self._font(11), tw),
+                          anchor="nw", fill=T["dim"], font=self._font(11), tags=("it", tg))
+        rows = (len(shown) + cols - 1) // cols
+        return y + rows * (rh + gap) + int(16 * sc)
+
+    def _hc_cards(self, items, x0, x1, y, max_rows=1):
+        """Cover cards, wrapping onto up to max_rows rows. Returns the new y."""
+        c, sc, H = self.hc, self.sc, self._H
+        card_w = int(164 * sc)
+        px = int(144 * sc)
+        ch = int(px + 66 * sc)
+        step = card_w + int(6 * sc)
+        n = max(3, int((x1 - x0 + 6 * sc) // step))
+        hl_img = self._rr(card_w, ch, int(16 * sc), mix(T["bg"], T["fg"], .06))
+        shown = items[:n * max_rows]
+        for j, it in enumerate(shown):
+            cx = x0 - 10 * sc + (j % n) * step
+            cy = y + (j // n) * (ch + int(4 * sc))
+            tg = self._hc_add(it, items)
+            H["hover"][int(tg[1:])] = ("card", cx, cy, hl_img)
+            ci = c.create_image(cx + 10 * sc, cy + 10 * sc, anchor="nw", tags=("it", tg))
+            self._hc_cover(ci, it.get("thumb"), px, circle=it.get("kind") == "artist")
+            sub = it.get("artist") or it.get("kind", "").title()
+            c.create_text(cx + 10 * sc, cy + 10 * sc + px + 8 * sc, anchor="nw", fill=T["fg"],
+                          text=self._fit(it.get("title"), self._font(13, True), px), font=self._font(13, True),
+                          tags=("it", tg))
+            c.create_text(cx + 10 * sc, cy + 10 * sc + px + 28 * sc, anchor="nw", fill=T["dim"],
+                          text=self._fit(sub, self._font(11), px), font=self._font(11), tags=("it", tg))
+        rows = (len(shown) + n - 1) // n
+        return y + rows * (ch + int(4 * sc)) + int(10 * sc), len(items) > len(shown)
+
+    def _hc_heading(self, x0, x1, y, title, sub=None, action=None, action_text=None):
+        c, sc = self.hc, self.sc
+        tid = c.create_text(x0, y, text=title, anchor="nw", fill=T["fg"], font=self._font(20, True, True))
+        bb = c.bbox(tid)
+        if sub:
+            c.create_text(bb[2] + 12 * sc, bb[3] - 4 * sc, text=self._fit(sub, self._font(11), x1 - bb[2] - 160 * sc),
+                          anchor="sw", fill=T["faint"], font=self._font(11))
+        if action:
+            tag = f"b{len(self._H['cb'])}"
+            self._H["cb"][tag] = action
+            c.create_text(x1 - 4 * sc, (bb[1] + bb[3]) / 2, text=action_text, anchor="e", fill=T["dim"],
+                          font=self._font(13, True), tags=("btn", tag))
+        return bb[3] + int(12 * sc)
+
+    def _render_artist(self, W, frac):
+        c, sc = self.hc, self.sc
+        st = self.home_artist
+        it, data = st["item"], st["data"]
+        pad = int(24 * sc)
+        x0, x1 = pad, W - pad
+        y = int(16 * sc)
+        c.create_image(-2000, -2000, image=self._rr(10, 10, 4, T["bg"]), anchor="nw", tags=("hl",))
+        self._hc_button(x0, y, "Back", self.artist_back, icon="back", h=34 * sc)
+        y += int(50 * sc)
+        # ---- header banner
+        hh = int(220 * sc)
+        w = x1 - x0
+        col = st.get("col") or T["accent"]
+        light = T.get("light")
+        a = mix("#ffffff", col, .3) if light else mix(T["card"], col, .5)
+        b = mix("#ffffff", T["accent2"], .15) if light else mix(T["card"], T["accent2"], .18)
+        imgs = st.setdefault("imgs", {})
+        key = (w, hh, a, b, T["bg"])
+        if imgs.get("bg_key") != key:
+            base = gradient(w, hh, a, b)
+            imgs["bg"] = ImageTk.PhotoImage(card_frame(base, int(22 * sc), T["bg"], mix(a, T["fg"], .12)))
+            imgs["bg_key"] = key
+        c.create_image(x0, y, image=imgs["bg"], anchor="nw")
+        cs = hh - int(48 * sc)
+        px_ = x0 + int(28 * sc)
+        ck = (cs, id(st.get("img")))
+        if imgs.get("cov_key") != ck:
+            src = st.get("img") or placeholder_cover(400)
+            im = src.convert("RGB").resize((cs, cs), Image.LANCZOS)
+            imgs["cov"] = ImageTk.PhotoImage(rounded(im, cs // 2))
+            imgs["cov_key"] = ck
+        c.create_image(px_, y + (hh - cs) // 2, image=imgs["cov"], anchor="nw")
+        tx = px_ + cs + int(28 * sc)
+        tw = x1 - tx - 28 * sc
+        top = y + (hh - cs) // 2
+        c.create_text(tx, top, text="ARTIST", anchor="nw", fill=mix(a, T["fg"], .7), font=self._font(11, True, True))
+        name = (data or {}).get("name") or it.get("title") or "Artist"
+        f_name = self._font(34 if len(name) < 22 else 26, True, True)
+        t1 = c.create_text(tx, top + 18 * sc, text=self._fit(name, f_name, tw), anchor="nw", fill=T["fg"], font=f_name)
+        ty = c.bbox(t1)[3] + 4 * sc
+        facts = (data or {}).get("facts") or ""
+        if facts:
+            c.create_text(tx, ty, text=self._fit(facts, self._font(13), tw), anchor="nw", fill=mix(a, T["fg"], .8),
+                          font=self._font(13))
+            ty += 22 * sc
+        desc = (data or {}).get("desc") or ""
+        if desc:
+            first = re.split(r"(?<=[.!?])\s", desc.replace("\n", " "), maxsplit=2)
+            snippet = " ".join(first[:2])
+            if len(snippet) > 220:
+                snippet = snippet[:217].rsplit(" ", 1)[0] + "…"
+            room = y + hh - int(64 * sc) - ty
+            if room > 30 * sc:
+                c.create_text(tx, ty + 4 * sc, text=snippet, anchor="nw", fill=mix(a, T["fg"], .62),
+                              font=self._font(12), width=tw)
+        songs = (data or {}).get("songs") or []
+        by = y + hh - int(24 * sc) - int(36 * sc)
+        bx = tx
+        dark = "#ffffff" if light else "#000000"
+        btns = []
+        if songs:
+            btns = [("▶  Play", True, lambda: self._artist_play(False)),
+                    ("Shuffle", False, lambda: self._artist_play(True)),
+                    ("◉  Radio", False, lambda: self.start_radio(songs[0]))]
+        for text, primary, fn in btns:
+            tag = f"b{len(self._H['cb'])}"
+            self._H["cb"][tag] = fn
+            font = self._font(13, True, True)
+            f = self._fonts.get(font) or self._fonts.setdefault(font, tkfont.Font(font=font))
+            bw, bh = int(f.measure(text) + 34 * sc), int(36 * sc)
+            k = ("btn", text, bw, bh, a, primary)
+            if k not in imgs:
+                im = pill_image(bw, bh, T["fg"]) if primary else \
+                    pill_image(bw, bh, mix(a, dark, .3), outline=mix(a, T["fg"], .25))
+                imgs[k] = ImageTk.PhotoImage(im)
+            c.create_image(bx, by, image=imgs[k], anchor="nw", tags=("btn", tag))
+            c.create_text(bx + bw / 2, by + bh / 2, text=text, fill=T["bg"] if primary else T["fg"], font=font,
+                          tags=("btn", tag))
+            bx += bw + int(10 * sc)
+        y += hh + int(28 * sc)
+        if data is None:
+            c.create_text(x0, y, text="Loading songs and albums…", anchor="nw", fill=T["dim"], font=self._font(14))
+            c.configure(scrollregion=(0, 0, W, y + 60 * sc))
+            return
+        if data.get("error"):
+            c.create_text(x0, y, text="Couldn't load this artist: " + str(data["error"]), anchor="nw", fill=T["dim"],
+                          font=self._font(14), width=x1 - x0)
+            c.configure(scrollregion=(0, 0, W, y + 80 * sc))
+            return
+        if songs:
+            pid = data.get("songs_pid")
+            more = (lambda: self.open_collection({"kind": "playlist", "id": pid, "title": f"{name}: top songs",
+                                                  "artist": name, "thumb": it.get("thumb")})) if pid else None
+            y = self._hc_heading(x0, x1, y, "Top songs", f"{len(songs)} songs" if len(songs) > 5 else None,
+                                 more, "See all  →")
+            y = self._hc_rows(songs, x0, x1, y, max_rows=5, numbered=True)
+        for title, key, rows in (("Albums", "albums", 2), ("Singles & EPs", "singles", 1),
+                                 ("Fans also like", "related", 1)):
+            items = data.get(key) or []
+            if not items:
+                continue
+            open_ = st.setdefault("open", set())
+            expanded = key in open_
+
+            def toggle(k=key):
+                (open_.discard if k in open_ else open_.add)(k)
+                self.render_home()
+            y += int(6 * sc)
+            hy = y
+            y = self._hc_heading(x0, x1, y, title, f"{len(items)}" if len(items) > 1 else None)
+            y, cut = self._hc_cards(items, x0, x1, y, max_rows=99 if expanded else rows)
+            if cut or expanded:
+                tag = f"b{len(self._H['cb'])}"
+                self._H["cb"][tag] = toggle
+                c.create_text(x1 - 4 * sc, hy + 14 * sc, text="Show less" if expanded else "Show all  →",
+                              anchor="e", fill=T["dim"], font=self._font(13, True), tags=("btn", tag))
+        if not songs and not any(data.get(k) for k in ("albums", "singles", "related")):
+            c.create_text(x0, y, text="Nothing to show for this artist yet.", anchor="nw", fill=T["dim"],
+                          font=self._font(14))
+            y += int(40 * sc)
+        c.tag_lower("hl")
+        c.configure(scrollregion=(0, 0, W, y + 30 * sc))
+        c.yview_moveto(frac)
+
+    def _artist_play(self, shuffle):
+        st = self.home_artist
+        songs = [dict(x) for x in ((st or {}).get("data") or {}).get("songs") or []]
+        if not songs:
+            return
+        if shuffle:
+            random.shuffle(songs)
+        self.queue = songs
+        self.play_index(0)
 
     def open_mood(self, title, params):
         if title is None or (self.home_mood and self.home_mood.get("title") == title):
@@ -4120,6 +4595,14 @@ class App:
                                     width=180)
         self.ov_alpha.set(self.s["overlay_alpha"])
         self.ov_alpha.pack(side="left")
+        row = ctk.CTkFrame(ov, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(6, 4))
+        ctk.CTkLabel(row, text="Overlay size", font=self.f_body, text_color=T["dim"]).pack(side="left", padx=(0, 12))
+        self.ov_size = self.segmented(row, list(OVERLAY_SIZES), self.set_overlay_size)
+        self.ov_size.set(self.s.get("overlay_size", "Medium"))
+        self.ov_size.pack(side="left")
+        ctk.CTkLabel(row, text="or drag the overlay's right edge to resize it", font=self.f_small,
+                     text_color=T["faint"]).pack(side="left", padx=(14, 0))
         self.sw_viz = self.switch(ov, "Live spectrum visualizer (uses ~1% CPU)", self._toggle_viz)
         self.sw_ovstart = self.switch(ov, "Open the overlay when YTM Lite starts",
                                       lambda: self._set("overlay_on", bool(self.sw_ovstart.get())))
@@ -4331,8 +4814,9 @@ class App:
         self.now_title.pack(anchor="w")
         self.now_title.bind("<Button-1>", lambda e: self.show("now"))
         self.now_artist = ctk.CTkLabel(tx, text="Pick a song to start", font=self.f_small, text_color=T["dim"],
-                                       anchor="w", height=18)
+                                       anchor="w", height=18, cursor="hand2")
         self.now_artist.pack(anchor="w")
+        self.now_artist.bind("<Button-1>", lambda e: self.go_to_artist(self.current()))
         self.btn_like = self.icon_btn(left, "heart", self.toggle_like, size=17, box=34)
         self.btn_like.pack(side="left")
 
@@ -4524,7 +5008,8 @@ class App:
         if item["kind"] == "song":
             return [("Play", lambda: self.play_now(item)), ("Start radio", lambda: self.start_radio(item)),
                     ("Play next", lambda: self.enqueue(item, nxt=True)),
-                    ("Add to queue", lambda: self.enqueue(item)), ("-", None), save,
+                    ("Add to queue", lambda: self.enqueue(item)), ("-", None),
+                    ("Go to artist", lambda: self.go_to_artist(item)), save,
                     ("Copy link", lambda: self.copy_link(item))]
         if item["kind"] == "artist":
             return [("Open", lambda: self.open_artist(item)), ("Copy link", lambda: self.copy_link(item))]
@@ -5606,6 +6091,19 @@ class App:
         self._update_anim()
         self._update_lyr()
 
+    def set_overlay_size(self, name):
+        if name not in OVERLAY_SIZES:
+            return
+        self.s["overlay_size"], self.s["overlay_w"] = name, None
+        try:
+            self.ov_size.set(name)
+        except (AttributeError, tk.TclError):
+            pass
+        if self.overlay:   # rebuild at the new size, same place
+            self.toggle_overlay()
+            self.toggle_overlay()
+        self.save_settings()
+
     def set_overlay_alpha(self, a):
         self.s["overlay_alpha"] = max(0.4, min(1.0, a))
         if self.overlay:
@@ -5779,7 +6277,7 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "home",
             "overlay_lyrics": True, "history": [], "chill_view": "cover", "chill_idle": 0,
             "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
-            "panel_on": False, "lyr_offsets": {},
+            "panel_on": False, "lyr_offsets": {}, "overlay_size": "Medium", "overlay_w": None,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -5818,6 +6316,10 @@ def load_settings():
         s["eq_custom"] = {}
     if not isinstance(s.get("lyr_offsets"), dict):
         s["lyr_offsets"] = {}
+    if s.get("overlay_size") not in OVERLAY_SIZES:
+        s["overlay_size"] = "Medium"
+    if not isinstance(s.get("overlay_w"), (int, float)) or isinstance(s.get("overlay_w"), bool):
+        s["overlay_w"] = None
     s["saved"] = [x for x in s.get("saved") or [] if isinstance(x, dict) and x.get("kind") and x.get("id")]
     s["history"] = [x for x in s.get("history") or [] if isinstance(x, dict) and x.get("id")][:60]
     if s.get("chill_idle") not in (0, 2, 5, 10, 15, 30):
@@ -6148,6 +6650,14 @@ def screenshot_tour(outdir):
         (9000, lambda: shot("home")),
         (100, lambda: (app.show("search"), app.search_entry.insert(0, "daft punk"), app.do_search())),
         (8000, lambda: shot("search")),
+        (100, lambda: app.go_to_artist({"artist": "Daft Punk"})),
+        (10000, lambda: shot("artist")),
+        (100, lambda: app.hc.yview_moveto(0.45)),
+        (2500, lambda: shot("artist-albums")),
+        (100, lambda: (log(f"artist page: {len((app.home_artist or {}).get('data') or {})} sections, songs="
+                           f"{len(((app.home_artist or {}).get('data') or {}).get('songs') or [])}, albums="
+                           f"{len(((app.home_artist or {}).get('data') or {}).get('albums') or [])}"),
+                       app.artist_back())),
         (100, lambda: (app.search_kind.set("Playlists"), app.do_search())),
         (6000, first_playlist),
         (7000, lambda: shot("playlist")),
@@ -6171,6 +6681,9 @@ def screenshot_tour(outdir):
         (1500, lambda: shot("settings")),
         (100, app.toggle_overlay),
         (2500, lambda: ov_shot("overlay")),
+        (100, lambda: app.set_overlay_size("Large")),
+        (2500, lambda: ov_shot("overlay-large")),
+        (100, lambda: app.set_overlay_size("Medium")),
         (100, lambda: app.apply_theme("Synthwave")),
         (100, lambda: app.show("now")),
         (4000, lambda: shot("theme-synthwave")),

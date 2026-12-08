@@ -4,6 +4,8 @@ A lightweight desktop player for **YouTube Music**. It's a native app, not a bro
 
 
 ## What's new
+- **Artist pages**: open any artist to see their top songs, albums, singles & EPs and similar artists, with Play / Shuffle / Radio. Get there from search, Home, a song's right-click menu ("Go to artist"), or by clicking the artist name in the player bar.
+- **Overlay sizes**: Small, Medium, Large or Huge (right-click the overlay or Settings), and drag its right edge to make it wider or narrower. Text now fits whatever the size.
 - **Fixed: songs not playing when signed in** (it kept switching to the next song). Songs are now looked up without your account, which is what works; the account is only used when YouTube asks for it (age-restricted songs, bot checks). A song that fails to start is now counted as a failure, so it stops with a message after 3 instead of cycling through the queue. YouTube lyrics work again when signed in.
 - **Fewer antivirus false alarms**: the exe is now built with its own freshly compiled launcher and proper file details (name, version, author). If an antivirus still blocks the audio engine, YTM Lite now says so and shows exactly which folder to allow, instead of silently not playing.
 - **Playback that won't start now explains itself**: a clear message for YouTube's bot check (VPNs / shared networks), region locks, unavailable songs and connection problems, and it stops after 3 failures instead of skipping through the whole queue. When you're signed in, song lookups use your account, which gets past most bot checks.
