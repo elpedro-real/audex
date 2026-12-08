@@ -4314,10 +4314,19 @@ class App:
             snippet = " ".join(first[:2])
             if len(snippet) > 220:
                 snippet = snippet[:217].rsplit(" ", 1)[0] + "…"
-            room = y + hh - int(64 * sc) - ty
-            if room > 30 * sc:
-                c.create_text(tx, ty + 4 * sc, text=snippet, anchor="nw", fill=mix(a, T["fg"], .62),
-                              font=self._font(12), width=tw)
+            limit = y + hh - int(24 * sc) - int(36 * sc) - int(10 * sc)   # top of the buttons, minus a gap
+            if limit - ty > 18 * sc:
+                did = c.create_text(tx, ty + 4 * sc, text=snippet, anchor="nw", fill=mix(a, T["fg"], .62),
+                                    font=self._font(12), width=tw)
+                for _ in range(30):   # shorten a long bio until it stays clear of the buttons
+                    bb = c.bbox(did)
+                    if not bb or bb[3] <= limit or len(snippet) < 20:
+                        break
+                    snippet = snippet[:int(len(snippet) * .8)].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+                    c.itemconfigure(did, text=snippet)
+                bb = c.bbox(did)
+                if bb and bb[3] > limit:
+                    c.delete(did)
         songs = (data or {}).get("songs") or []
         by = y + hh - int(24 * sc) - int(36 * sc)
         bx = tx
