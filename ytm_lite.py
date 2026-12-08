@@ -1993,9 +1993,16 @@ class NowPlaying:
                                          font=(HEAD, -int(16 * sc), "bold"))
         else:
             self.line_id = self.next_id = None
-        # visualizer
-        vy0 = pad + size + int(36 * sc)
+        # visualizer: below the cover AND below the lyric lines (in shorter windows they reach lower than the cover)
         vy1 = h - int(64 * sc)
+        vy0 = pad + size + int(36 * sc)
+        if t:
+            text_bottom = by + bh + 52 * sc + 26 * sc
+            if vy1 - max(vy0, text_bottom + 12 * sc) < 70 * sc:   # no room for both: keep the bars, drop "next"
+                c.delete(self.next_id)
+                self.next_id = None
+                text_bottom = by + bh + 20 * sc + 30 * sc
+            vy0 = int(max(vy0, text_bottom + 12 * sc))
         self.vbox = (pad, vy0, w - pad, max(vy0 + 30 * sc, vy1))
         n = self.BARS
         cols = [mix(T["accent"], T["accent2"], abs(i / (n - 1) - .5) * 2) for i in range(n)]
@@ -2026,6 +2033,10 @@ class NowPlaying:
                 bb = self.c.bbox(self.line_id)
                 if bb:
                     self.c.coords(self.next_id, bb[0], bb[3] + 8 * self.sc)
+                    nb = self.c.bbox(self.next_id)
+                    # a long current line wraps and pushes "next" down: never let it run into the bars
+                    self.c.itemconfigure(self.next_id, state="hidden" if nb and nb[3] > self.vbox[1] - 4 * self.sc
+                                         else "normal")
 
     def _click_next(self, e):
         for tag in self.c.gettags("current"):
