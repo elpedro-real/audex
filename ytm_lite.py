@@ -435,7 +435,7 @@ GITHUB_URL = "https://github.com/elpedro-real/ytm-lite"
 DISCORD = "pedrosalt"
 # Discord Rich Presence ("Listening to YTM Lite"): the Application ID from discord.com/developers/applications.
 # It is public (every Rich Presence app ships one); empty = the feature is off.
-DISCORD_APP_ID = ""
+DISCORD_APP_ID = "1579830737090248706"
 
 
 def placeholder_cover(px):
