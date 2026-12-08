@@ -3311,6 +3311,8 @@ class App:
         self._rpc_last = None
         self._rpc_quiet = 0.0
         self._rpc_setup()
+        self.auth_expired = False
+        self.root.after(3000, self.check_sign_in)
         self.root.after(10000, self._idle_check)
 
     # ------------------------------------------------ settings / ytmusic / tasks
@@ -5584,7 +5586,13 @@ class App:
             if self.lib_tab.get() != "Saved":
                 lst.set(items)
 
-        self.task(work, done, fail=lambda m: lst.message(f"Couldn't load your library: {m}"))
+        def fail(m):
+            if self.is_auth_error(m):
+                self.auth_failed(m, "load your library")
+                lst.message("Your YouTube Music sign-in expired. Connect again in Settings.")
+            else:
+                lst.message(f"Couldn't load your library: {m}")
+        self.task(work, done, fail)
 
     def add_link(self):
         link = parse_link(self.link_entry.get())
@@ -5624,20 +5632,61 @@ class App:
     # ------------------------------------------------ account
     def refresh_account_badge(self):
         small = self.s["sidebar_small"]
-        self.acct_badge.configure(text=("●" if self.authed else "○") if small else
-                                  ("●  Account connected" if self.authed else "○  Not signed in"),
+        expired = self.authed and getattr(self, "auth_expired", False)
+        self.acct_badge.configure(text=("!" if expired else "●" if self.authed else "○") if small else
+                                  ("!  Sign-in expired" if expired else
+                                   "●  Account connected" if self.authed else "○  Not signed in"),
                                   text_color=T["accent"] if self.authed else T["faint"])
 
     def refresh_account(self):
         self.acct_connected.pack_forget()
         self.acct_form.pack_forget()
-        if self.authed:
+        if self.authed and getattr(self, "auth_expired", False):
+            self.acct_status.configure(text="!  Your sign-in expired: connect again below")
+            self.acct_form.pack(fill="x", padx=22, pady=(0, 18))
+        elif self.authed:
             self.acct_status.configure(text="✓  Connected to YouTube Music")
             self.acct_connected.pack(fill="x", padx=22, pady=(0, 18))
         else:
             self.acct_status.configure(text="Connect your YouTube Music account")
             self.acct_form.pack(fill="x", padx=22, pady=(0, 18))
         self.refresh_account_badge()
+
+    @staticmethod
+    def is_auth_error(m):
+        m = str(m).lower()
+        return "401" in m or "unauthorized" in m or "unauthenticated" in m or "login_required" in m
+
+    def auth_failed(self, m, what="do that"):
+        """YouTube rejected the saved sign-in (it was signed out in the browser, cookies cleared, or it expired)."""
+        log(f"sign-in rejected while trying to {what}: {str(m)[:200]}")
+        self.auth_expired = True
+        self.toast("YouTube Music didn't accept your sign-in (it expired or was signed out in the browser). "
+                   "Connect again in Settings.", 9000)
+        try:
+            self.refresh_account()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def check_sign_in(self):
+        """Quietly test the saved sign-in at start-up, so an expired one shows in Settings right away."""
+        if not self.authed:
+            return
+
+        def work():
+            self.yt().get_library_playlists(limit=1)
+
+        def done(_):
+            if getattr(self, "auth_expired", False):
+                self.auth_expired = False
+                self.refresh_account()
+
+        def fail(m):
+            if self.is_auth_error(m):
+                self.auth_expired = True
+                log(f"saved sign-in rejected at start-up: {m[:200]}")
+                self.refresh_account()
+        self.task(work, done, fail)
 
     def connect_account(self):
         raw = self.acct_text.get("1.0", "end")
@@ -5666,6 +5715,8 @@ class App:
         def done(_):
             with self._yt_lock:
                 self._yt = None
+            self.auth_expired = False
+            self._my_pl = None
             self.acct_text.delete("1.0", "end")
             self.acct_btn.configure(state="normal", text="Connect")
             self.refresh_account()
@@ -5995,7 +6046,9 @@ class App:
             mine, others, seen = [], [], set()
             try:
                 rows = yt.get_library_playlists(limit=200) or []
-            except Exception:
+            except Exception as e:
+                if self.is_auth_error(e):
+                    raise
                 log("library playlists failed\n" + traceback.format_exc())
                 rows = []
             for p in rows:
@@ -6021,7 +6074,8 @@ class App:
             self._my_pl = (time.time(), lst)
             cb(lst)
 
-        self.task(work, done, fail=lambda m: self.toast(f"Couldn't load your playlists: {m}", 5000))
+        self.task(work, done, fail=lambda m: self.auth_failed(m, "load your playlists") if self.is_auth_error(m)
+                  else self.toast(f"Couldn't load your playlists: {m}", 5000))
 
     def add_to_playlist_menu(self, items, x=None, y=None):
         """Popup: "New playlist…" plus your playlists. items = one or more songs."""
@@ -6067,7 +6121,9 @@ class App:
                 self.open_collection(self.coll["item"])   # we're looking at it: show the new song
 
         def fail(m):
-            if any(k in m.lower() for k in ("403", "forbidden", "permission", "not allowed")):
+            if self.is_auth_error(m):
+                self.auth_failed(m, "add to a playlist")
+            elif any(k in m.lower() for k in ("403", "forbidden", "permission", "not allowed")):
                 done((False, 0, m))
             else:
                 self.toast(f"Couldn't add to playlist: {m}", 6000)
@@ -6097,7 +6153,8 @@ class App:
             if self.page == "library":
                 self.refresh_library()
 
-        self.task(work, done, fail=lambda m: self.toast(f"Couldn't create the playlist: {m}", 6000))
+        self.task(work, done, fail=lambda m: self.auth_failed(m, "create a playlist") if self.is_auth_error(m)
+                  else self.toast(f"Couldn't create the playlist: {m}", 6000))
 
     def remove_from_playlist(self, item):
         c = self.coll
@@ -6116,7 +6173,8 @@ class App:
                 self._render_collection()
             self.toast(f"Removed from {short(title, 34)}")
 
-        self.task(work, done, fail=lambda m: self.toast(f"Couldn't remove it: {m}", 6000))
+        self.task(work, done, fail=lambda m: self.auth_failed(m, "remove a song") if self.is_auth_error(m)
+                  else self.toast(f"Couldn't remove it: {m}", 6000))
 
     def delete_playlist(self, item):
         from tkinter import messagebox
@@ -6134,7 +6192,8 @@ class App:
                 self.show("library")
 
         self.task(lambda: self.yt().delete_playlist(item["id"]), done,
-                  fail=lambda m: self.toast(f"Couldn't delete it: {m}", 6000))
+                  fail=lambda m: self.auth_failed(m, "delete a playlist") if self.is_auth_error(m)
+                  else self.toast(f"Couldn't delete it: {m}", 6000))
 
     def toggle_like(self):
         t = self.current()
@@ -6150,7 +6209,8 @@ class App:
         if os.path.exists(AUTH_FILE):  # keep your YouTube Music likes in step
             vid = t["id"]
             self.task(lambda: self.yt().rate_song(vid, "LIKE" if liked else "INDIFFERENT"),
-                      fail=lambda m: log("rate_song failed: " + m))
+                      fail=lambda m: self.auth_failed(m, "like a song") if self.is_auth_error(m)
+                      else log("rate_song failed: " + m))
 
     # ------------------------------------------------ lyrics
     def _load_lyrics(self, t):
