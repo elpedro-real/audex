@@ -1,5 +1,5 @@
-# Builds a ready-to-use "YTM Lite" folder (and zip) containing:
-#   YTM Lite.exe   - one file: the app with mpv (audio engine) and yt-dlp (stream resolver) packed inside
+# Builds a ready-to-use "Audex" folder (and zip) containing:
+#   Audex.exe   - one file: the app with mpv (audio engine) and yt-dlp (stream resolver) packed inside
 # Run via build_windows.bat (double-click). Needs Python only for the build itself.
 # GitHub Actions runs it with -CI (no desktop shortcut).
 param([switch]$CI)
@@ -57,7 +57,7 @@ Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-
 
 # --- 4. mpv.exe ---------------------------------------------------------------
 Step "Downloading mpv"
-$headers = @{ "User-Agent" = "ytm-lite-build" }
+$headers = @{ "User-Agent" = "audex-build" }
 if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }  # avoids API rate limits in CI
 $rel = Invoke-RestMethod "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
 $names = $rel.assets | ForEach-Object { $_.name }
@@ -71,7 +71,7 @@ Write-Host "Using $($asset.name)"
 $archive = Join-Path $env:TEMP $asset.name
 Invoke-WebRequest $asset.browser_download_url -OutFile $archive -UseBasicParsing
 
-$tmp = Join-Path $env:TEMP "ytmlite-mpv"
+$tmp = Join-Path $env:TEMP "audex-mpv"
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
 New-Item -ItemType Directory $tmp | Out-Null
 # mpv's .7z uses the BCJ2 filter, so try real 7-Zip first, then Windows' built-in tar (libarchive), then py7zr
@@ -105,7 +105,7 @@ $toolsZip = Join-Path $PSScriptRoot ".pack\tools.zip"
 & $vpy pack_tools.py $tools $toolsZip
 if ($LASTEXITCODE -ne 0) { throw "packing tools failed" }
 
-Step "Building YTM Lite.exe (one file)"
+Step "Building Audex.exe (one file)"
 # file details (Properties -> Details); exes without any are treated as more suspicious by antivirus
 $n = 0
 if (Get-Command git -ErrorAction SilentlyContinue) { $n = (& git rev-list --count HEAD) -as [int] }
@@ -118,34 +118,36 @@ VSVersionInfo(
   kids=[
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'Pedro'),
-      StringStruct('FileDescription', 'YTM Lite - YouTube Music player'),
+      StringStruct('FileDescription', 'Audex - music player'),
       StringStruct('FileVersion', '$ver'),
-      StringStruct('InternalName', 'YTM Lite'),
-      StringStruct('LegalCopyright', 'Pedro - github.com/elpedro-real/ytm-lite'),
-      StringStruct('OriginalFilename', 'YTM Lite.exe'),
-      StringStruct('ProductName', 'YTM Lite'),
+      StringStruct('InternalName', 'Audex'),
+      StringStruct('LegalCopyright', 'Pedro - github.com/elpedro-real/audex'),
+      StringStruct('OriginalFilename', 'Audex.exe'),
+      StringStruct('ProductName', 'Audex'),
       StringStruct('ProductVersion', '$ver')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
 )
 "@ | Set-Content -Encoding UTF8 ".pack\version.txt"
-& $vpy -m PyInstaller ytm_lite.py `
-    --name "YTM Lite" --onefile --windowed --noconfirm --clean `
+# the build number the app compares against the release's version.txt for auto-update
+Set-Content -NoNewline -Encoding ASCII ".pack\build.txt" "$n"
+& $vpy -m PyInstaller audex.py `
+    --name "Audex" --onefile --windowed --noconfirm --clean `
     --icon icon.ico --noupx --version-file ".pack\version.txt" `
-    --add-data "$toolsZip;." `
+    --add-data "$toolsZip;." --add-data ".pack\build.txt;." `
     --collect-data ytmusicapi --collect-data customtkinter `
     --hidden-import pystray._win32 --hidden-import PIL.ImageGrab --hidden-import yt_dlp `
     --exclude-module numpy --exclude-module pandas --exclude-module matplotlib `
     --exclude-module unittest --exclude-module pydoc
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
-$exe = Join-Path $PSScriptRoot "dist\YTM Lite.exe"
+$exe = Join-Path $PSScriptRoot "dist\Audex.exe"
 Remove-Item $tools, $toolsZip -Recurse -Force
 
 # --- 6. Shortcut ----------------------------------------------------------------
 if (-not $CI) {
     $desktop = [Environment]::GetFolderPath("Desktop")
     $ws = New-Object -ComObject WScript.Shell
-    $lnk = $ws.CreateShortcut((Join-Path $desktop "YTM Lite.lnk"))
+    $lnk = $ws.CreateShortcut((Join-Path $desktop "Audex.lnk"))
     $lnk.TargetPath = $exe
     $lnk.Save()
 }

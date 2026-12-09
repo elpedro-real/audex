@@ -1,4 +1,4 @@
-"""Build helper: zips mpv.exe + yt-dlp.exe so they can be packed inside the single YTM Lite.exe."""
+"""Build helper: zips mpv.exe + yt-dlp.exe so they can be packed inside the single Audex.exe."""
 import os
 import sys
 import time

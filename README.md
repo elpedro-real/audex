@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/logo.png" width="96" alt="YTM Lite logo">
+<img src="docs/logo.png" width="96" alt="Audex logo">
 
-# YTM Lite
+# Audex
 
-**A fast, lightweight desktop player for YouTube Music.**<br>
-Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer and a mini overlay.
+**A fast, good-looking desktop music player, powered by YouTube Music.**<br>
+Native app, not a browser tab: lyrics with karaoke, crossfade, listen together with friends, your own Wrapped, and more.
 
 <br>
 
-<a href="https://github.com/elpedro-real/ytm-lite/releases/download/latest/YTM-Lite.exe"><img src="docs/download.png" width="380" alt="Download YTM Lite for Windows"></a>
+<a href="https://github.com/elpedro-real/audex/releases/download/latest/Audex.exe"><img src="docs/download.png" width="380" alt="Download Audex for Windows"></a>
 
 <sub>Windows 10 / 11 &nbsp;·&nbsp; free &nbsp;·&nbsp; <a href="../../releases/tag/latest">release page</a></sub>
 
@@ -29,8 +29,14 @@ Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer 
 - 🎛️ **Studio EQ**: 10 bands, bass and treble, presets and your own saved curves.
 - 🎨 **24 themes**, from Neon and OLED to Sakura and Paper.
 - ❤️ **Your account** (optional): your playlists and Liked songs; **make playlists, add or remove songs** and save your queue as a playlist, and it all shows up on YouTube Music. The ♥ button syncs too.
-- ⬇️ **Download as MP3**: one click saves a song (or a whole playlist / album) to your PC as an MP3 with title, artist and cover art, straight into Downloads\YTM Lite.
-- 🎧 **Discord status**: shows "Listening to YTM Lite" on your profile with the album art, song, artist and a live progress bar, like Spotify (can be turned off in Settings).
+- ⬇️ **Download as MP3**: one click saves a song (or a whole playlist / album) to your PC as an MP3 with title, artist and cover art, straight into Downloads\Audex.
+- 🎚️ **Crossfade**: songs blend into each other like a DJ mix (3 to 15 seconds, or off).
+- 🎤 **Karaoke mode**: takes the singer's voice out so you can sing along to the synced lyrics.
+- 👥 **Listen together**: start a session, send friends the code, and everyone hears the same song at the same moment. Friends can play, skip and add songs too.
+- ✨ **Wrapped**: your top songs, artists and minutes for the month, the year or all time, as a story-sized picture to share.
+- 🟢 **Spotify sync**: paste a Spotify playlist link and it becomes a YouTube Music playlist; songs you add on Spotify later sync over automatically.
+- 🔄 **Updates itself**: new versions download in the background and install when you restart.
+- 🎧 **Discord status**: shows "Listening to Audex" on your profile with the album art, song, artist and a live progress bar, like Spotify (can be turned off in Settings).
 - 🪶 **Light**: about 100 MB as one file, nothing to install, and it keeps playing in the tray when you close the window.
 
 ## Screenshots
@@ -49,17 +55,21 @@ Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer 
     <td><img src="docs/themes.png" alt="Themes"><p align="center"><sub><b>24 themes</b></sub></p></td>
   </tr>
   <tr>
+    <td><img src="docs/wrapped.png" alt="Wrapped"><p align="center"><sub><b>Wrapped</b>: your listening, summed up</sub></p></td>
+    <td><img src="docs/karaoke.png" alt="Karaoke mode"><p align="center"><sub><b>Karaoke mode</b> on the Lyrics page</sub></p></td>
+  </tr>
+  <tr>
     <td colspan="2"><img src="docs/sakura.png" alt="Sakura theme with the overlay"><p align="center"><sub><b>Sakura theme</b> with the overlay in the corner</sub></p></td>
   </tr>
 </table>
 
 ## Getting started
 
-1. **[Download YTM-Lite.exe](https://github.com/elpedro-real/ytm-lite/releases/download/latest/YTM-Lite.exe)** and run it. It's one file; keep it wherever you like.
+1. **[Download Audex.exe](https://github.com/elpedro-real/audex/releases/download/latest/Audex.exe)** and run it. It's one file; keep it wherever you like.
 2. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**. This shows up because the app isn't code-signed (that costs money), not because something is wrong.
 3. Search for anything, or connect your YouTube Music account in **Settings** to see your own playlists.
 
-> If your antivirus blocks it, YTM Lite tells you which folder to allow. Everything it stores lives in `%APPDATA%\YTM Lite` and `%LOCALAPPDATA%\YTM Lite`.
+> If your antivirus blocks it, Audex tells you which folder to allow. Everything it stores lives in `%APPDATA%\Audex` and `%LOCALAPPDATA%\Audex`.
 
 ### Shortcuts
 
@@ -79,14 +89,22 @@ Native app, not a browser tab: a fraction of the RAM, with lyrics, an equalizer 
 <details>
 <summary><b>What's new</b></summary>
 
+- **YTM Lite is now Audex**, with a new logo. Your settings, sign-in, library and history move over by themselves the first time you start it.
+- **Crossfade**: the end of a song blends smoothly into the next (Settings → Playback; 6 seconds by default).
+- **Karaoke mode**: lowers the lead vocal (and keeps the bass), from the Lyrics page or Settings → Playback.
+- **Listen together**: the *Together* button in the top bar. Start a session and share the code; friends who join hear exactly what you play, in sync, and their play / pause / skip / add-to-queue buttons control the session.
+- **Wrapped**: a new page with your top songs and artists, minutes listened, best streak and listening vibe for this month, this year or all time. *Save image* makes a story-sized picture to share.
+- **Spotify sync**: *Import from Spotify* (Library, Settings, or just paste a Spotify link into search). Audex finds every song on YouTube Music; with your account connected it becomes a real YouTube Music playlist, and new songs on the Spotify playlist sync over each time Audex starts.
+- **Automatic updates**: Audex checks for new versions, downloads them in the background and installs them when you restart (Settings → App).
+
 <br>
 
-- **Download songs as MP3**: right-click any song → *Download MP3*, press the ⬇ button in the player bar or **Ctrl+D**. Playlists and albums have a *Download* button (or right-click → *Download all as MP3*). Files are 256 kbps MP3s with title, artist, album and cover art, saved to `Downloads\YTM Lite` (change it in Settings → Downloads). Click the "Saved" message to show the file.
-- **Expired sign-in is detected**: if YouTube stops accepting your account, YTM Lite says so and asks you to connect again, instead of showing "HTTP 401".
+- **Download songs as MP3**: right-click any song → *Download MP3*, press the ⬇ button in the player bar or **Ctrl+D**. Playlists and albums have a *Download* button (or right-click → *Download all as MP3*). Files are 256 kbps MP3s with title, artist, album and cover art, saved to `Downloads\Audex` (change it in Settings → Downloads). Click the "Saved" message to show the file.
+- **Expired sign-in is detected**: if YouTube stops accepting your account, Audex says so and asks you to connect again, instead of showing "HTTP 401".
 - **Artist pages**: open any artist to see their top songs, albums, singles & EPs and similar artists, with Play / Shuffle / Radio. Get there from search, Home, a song's right-click menu ("Go to artist"), or by clicking the artist name in the player bar.
 - **Overlay sizes**: Small, Medium, Large or Huge (right-click the overlay or Settings), and drag its edges to resize it: the right edge for width, the bottom edge for height (thin it down to a slim bar with just the song, current lyric and controls). Text now fits whatever the size.
 - **Fixed: songs not playing when signed in** (it kept switching to the next song). Songs are now looked up without your account, which is what works; the account is only used when YouTube asks for it (age-restricted songs, bot checks). A song that fails to start is now counted as a failure, so it stops with a message after 3 instead of cycling through the queue. YouTube lyrics work again when signed in.
-- **Fewer antivirus false alarms**: the exe is now built with its own freshly compiled launcher and proper file details (name, version, author). If an antivirus still blocks the audio engine, YTM Lite now says so and shows exactly which folder to allow, instead of silently not playing.
+- **Fewer antivirus false alarms**: the exe is now built with its own freshly compiled launcher and proper file details (name, version, author). If an antivirus still blocks the audio engine, Audex now says so and shows exactly which folder to allow, instead of silently not playing.
 - **Playback that won't start now explains itself**: a clear message for YouTube's bot check (VPNs / shared networks), region locks, unavailable songs and connection problems, and it stops after 3 failures instead of skipping through the whole queue. When you're signed in, song lookups use your account, which gets past most bot checks.
 - **Chill mode lyrics slide**: lines glide up smoothly and slowly with an eased start and stop (the next line starts moving just before it's sung, the old one fades away) instead of jumping.
 - **Settings no longer smears while scrolling**: the theme grid is drawn as one surface instead of 24 separate tiles.
@@ -127,17 +145,17 @@ You need Python 3.9+ and mpv (`brew install mpv` / `sudo apt install mpv python3
 
 ```
 pip install -r requirements.txt
-python ytm_lite.py
+python audex.py
 ```
 
 ### How the exe is built
 
-Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It packs mpv and yt-dlp into one `YTM Lite.exe` with PyInstaller, runs a self-test and a screenshot tour of the real UI, and publishes the exe as the `latest` release. To build it yourself on Windows, install Python, then double-click `build_windows.bat`.
+Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It packs mpv and yt-dlp into one `Audex.exe` with PyInstaller, runs a self-test and a screenshot tour of the real UI, and publishes the exe as the `latest` release. To build it yourself on Windows, install Python, then double-click `build_windows.bat`.
 
 ### Troubleshooting
 
-- **Songs won't play:** YTM Lite shows the reason (bot check, region lock, connection). The details are in `%APPDATA%\YTM Lite\ytm_lite.log` and `mpv.log`.
-- **Uninstall:** delete the exe and the two `YTM Lite` folders mentioned above.
+- **Songs won't play:** Audex shows the reason (bot check, region lock, connection). The details are in `%APPDATA%\Audex\audex.log` and `mpv.log`.
+- **Uninstall:** delete the exe and the two `Audex` folders mentioned above.
 
 </details>
 

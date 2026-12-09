@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build YTM Lite.exe (one file, mpv + yt-dlp inside)
+      - name: Build Audex.exe (one file, mpv + yt-dlp inside)
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -30,8 +30,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $exe = "dist\YTM Lite.exe"
-          $log = "$env:APPDATA\YTM Lite\ytm_lite.log"
+          $exe = "dist\Audex.exe"
+          $log = "$env:APPDATA\Audex\audex.log"
           $p = Start-Process $exe -ArgumentList "--selftest" -PassThru -Wait
           Write-Host "---- self-test log ----"; Get-Content $log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
@@ -40,11 +40,11 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $exe = "dist\YTM Lite.exe"
+          $exe = "dist\Audex.exe"
           Start-Process $exe -ArgumentList "--screenshots", "$PWD\screens" -Wait
-          Write-Host "---- tour log ----"; Get-Content "$env:APPDATA\YTM Lite\ytm_lite.log" -ErrorAction SilentlyContinue
+          Write-Host "---- tour log ----"; Get-Content "$env:APPDATA\Audex\audex.log" -ErrorAction SilentlyContinue
           Get-ChildItem screens
-          Get-Process | Where-Object { $_.Name -in "mpv", "YTM Lite" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process | Where-Object { $_.Name -in "mpv", "Audex" } | Stop-Process -Force -ErrorAction SilentlyContinue
 
       - name: Publish screenshots to the 'screenshots' branch
         shell: bash
@@ -61,8 +61,8 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: YTM-Lite
-          path: dist/YTM Lite.exe
+          name: Audex
+          path: dist/Audex.exe
 
       - name: Publish "latest" release
         shell: bash
@@ -70,8 +70,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          cp "dist/YTM Lite.exe" YTM-Lite.exe
-          gh release create latest YTM-Lite.exe \
-            --title "YTM Lite (latest build)" \
-            --notes "Download **YTM-Lite.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Built from ${GITHUB_SHA::7}." \
+          cp "dist/Audex.exe" Audex.exe
+          git rev-list --count HEAD > version.txt
+          gh release create latest Audex.exe version.txt \
+            --title "Audex (latest build)" \
+            --notes "Download **Audex.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Built from ${GITHUB_SHA::7}." \
             --target "$GITHUB_SHA"

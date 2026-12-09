@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YTM Lite - a lightweight, good-looking YouTube Music player.
+Audex - a lightweight, good-looking YouTube Music player.
 
 * Search, playlists, albums and links come from YouTube Music itself (ytmusicapi).
 * Audio is played by mpv (audio only, small buffers) -> low RAM, no browser.
@@ -35,11 +35,12 @@ from tkinter import ttk
 
 import customtkinter as ctk
 import requests
-from PIL import Image, ImageDraw, ImageFilter, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 from ytmusicapi import YTMusic
 import ytmusicapi
 
-APP = "YTM Lite"
+APP = "Audex"
+OLD_APP = "YTM Lite"   # the old name: settings are moved over from its folder once
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)
@@ -145,12 +146,19 @@ BASS_F, BASS_Q, TREBLE_F, TREBLE_Q = 105, 0.7, 5500, 0.7
 
 # ---------------------------------------------------------------- paths / logging
 def _data_dir():
-    if IS_WIN:
-        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP)
-    elif IS_MAC:
-        d = os.path.expanduser("~/Library/Application Support/" + APP)
-    else:
-        d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ytm-lite")
+    def where(name, unix):
+        if IS_WIN:
+            return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), name)
+        if IS_MAC:
+            return os.path.expanduser("~/Library/Application Support/" + name)
+        return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), unix)
+    d, old = where(APP, "audex"), where(OLD_APP, "ytm-lite")
+    if not os.path.isdir(d) and os.path.isdir(old):
+        # renamed from YTM Lite: bring the settings, sign-in, library and history along
+        try:
+            shutil.copytree(old, d, ignore=shutil.ignore_patterns("*.log", "*.ico", "ytdlp-cache"))
+        except Exception:
+            pass
     try:
         os.makedirs(d, exist_ok=True)
         return d
@@ -163,7 +171,7 @@ def _data_dir():
 DATA_DIR = _data_dir()
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 AUTH_FILE = os.path.join(DATA_DIR, "browser.json")
-LOG_FILE = os.path.join(DATA_DIR, "ytm_lite.log")
+LOG_FILE = os.path.join(DATA_DIR, "audex.log")
 # the single-file exe carries mpv + yt-dlp inside and unpacks them here once
 TOOLS_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or DATA_DIR, APP, "bin") if IS_WIN else os.path.join(DATA_DIR, "bin")
 MPV_LOG_FILE = os.path.join(DATA_DIR, "mpv.log")
@@ -193,12 +201,12 @@ def short(text, n):
 
 def av_blocked_text(how):
     what = {"deleted": "removed", "blocked": "blocked", "killed": "stopped"}.get(how, "blocked")
-    return (f"Your antivirus {what} YTM Lite's audio engine (mpv.exe), so songs can't play.\n\n"
+    return (f"Your antivirus {what} Audex's audio engine (mpv.exe), so songs can't play.\n\n"
             "mpv is a well-known open-source media player; this is a false alarm that happens with small "
             "apps that aren't from a big company.\n\n"
             "To fix it, open your antivirus (Windows Security \u2192 Virus & threat protection \u2192 "
             "Protection history), restore / allow mpv.exe, or add this folder as an exclusion:\n\n"
-            f"{TOOLS_DIR}\n\nThen start YTM Lite again.")
+            f"{TOOLS_DIR}\n\nThen start Audex again.")
 
 
 def find_exe(name):
@@ -375,6 +383,13 @@ def draw_icon(name, color, size=24, scale=2):
             d.line([P(.14, k), P(x1, k)], fill=c, width=w)
         d.line([P(.74, .54), P(.74, .88)], fill=c, width=w)
         d.line([P(.57, .71), P(.91, .71)], fill=c, width=w)
+    elif name == "wrapped":
+        d.polygon([P(.5, .06), P(.6, .4), P(.94, .5), P(.6, .6), P(.5, .94), P(.4, .6), P(.06, .5), P(.4, .4)], fill=c)
+    elif name == "together":
+        d.ellipse(box(.2, .2, .44, .44), outline=c, width=w)
+        d.arc(box(.08, .5, .56, .98), 180, 360, fill=c, width=w)
+        d.ellipse(box(.56, .2, .8, .44), outline=c, width=w)
+        d.arc(box(.44, .5, .92, .98), 180, 360, fill=c, width=w)
     elif name == "download":
         d.line([P(.5, .12), P(.5, .62)], fill=c, width=w)
         d.line([P(.29, .43), P(.5, .64), P(.71, .43)], fill=c, width=w, joint="curve")
@@ -406,6 +421,34 @@ def glow_button(name, size, c1, c2, icon_color, glow=True, scale=2):
     return im.resize((total * scale, total * scale), Image.LANCZOS), total
 
 
+# the Audex mark: centre-lines traced from the logo design (grid units; strokes are 45 units wide)
+MARK_A = [(588, 474), (416, 374), (416, 652), (716, 464), (742, 438), (732, 408), (557, 100), (527, 80),
+          (473, 80), (443, 100), (76, 792), (90, 797), (225, 797), (248, 785), (398, 482)]
+MARK_LEG = [(800, 546), (936, 788), (925, 797), (782, 797), (760, 785), (657, 598)]
+MARK_BOX = (52, 56, 960, 820)
+
+
+def draw_mark(d, cx, cy, width, color="white", weight=1.0):
+    """Draw the Audex mark centred at (cx, cy), `width` pixels wide, on an ImageDraw."""
+    k = width / (MARK_BOX[2] - MARK_BOX[0])
+    ox, oy = cx - (MARK_BOX[0] + MARK_BOX[2]) / 2 * k, cy - (MARK_BOX[1] + MARK_BOX[3]) / 2 * k
+    w = 46 * k * weight
+    for path in (MARK_A, MARK_LEG):
+        pts = [(ox + x * k, oy + y * k) for x, y in path]
+        d.line(pts, fill=color, width=max(1, round(w)), joint="curve")
+        for px, py in pts:   # round every corner and both ends
+            d.ellipse([px - w / 2, py - w / 2, px + w / 2, py + w / 2], fill=color)
+
+
+def mark_image(width, color="white", weight=1.0):
+    """The mark alone on transparency (for the wordmark in the top bar / README)."""
+    S = 4
+    h = int(width * (MARK_BOX[3] - MARK_BOX[1]) / (MARK_BOX[2] - MARK_BOX[0])) + 2
+    im = Image.new("RGBA", ((width + 8) * S, (h + 8) * S), (0, 0, 0, 0))
+    draw_mark(ImageDraw.Draw(im), im.width / 2, im.height / 2, width * S, color, weight)
+    return im.resize((width + 8, h + 8), Image.LANCZOS)
+
+
 def app_icon(size=256, c1="#00e5ff", c2="#a855ff"):
     """Round app logo: a glossy gradient disc with a white waveform. Small sizes get fewer, thicker bars.
     The colour is filled under the transparent corners too, so shrinking never pulls a dark rim into the edge."""
@@ -417,14 +460,9 @@ def app_icon(size=256, c1="#00e5ff", c2="#a855ff"):
     disc = Image.composite(Image.new("RGB", (S, S), "#ffffff"), disc.convert("RGB"),
                            shade.point(lambda v: int(v * .55)))
     d = ImageDraw.Draw(disc)
-    heights = (.30, .52, .30) if size <= 32 else (.20, .38, .56, .38, .20)
-    bw = S * (.11 if size <= 32 else .07)
-    gap = S * (.06 if size <= 32 else .045)
-    total = len(heights) * bw + (len(heights) - 1) * gap
-    x = (S - total) / 2
-    for h in heights:
-        d.rounded_rectangle([x, S * (.5 - h / 2), x + bw, S * (.5 + h / 2)], radius=bw / 2, fill="white")
-        x += bw + gap
+    # the Audex mark (an "A" with a play button in it), white on the gradient disc
+    big = size > 48
+    draw_mark(d, S * .5, S * .52, S * (.64 if big else .76), weight=1.3 if big else 1.75)
     inset = S * .015
     mask = Image.new("L", (S, S), 0)
     ImageDraw.Draw(mask).ellipse([inset, inset, S - 1 - inset, S - 1 - inset], fill=255)
@@ -440,9 +478,22 @@ def write_ico(path, c1="#00e5ff", c2="#a855ff"):
     imgs[0].save(path, format="ICO", sizes=[(n, n) for n in sizes], append_images=imgs[1:])
 
 
-GITHUB_URL = "https://github.com/elpedro-real/ytm-lite"
+GITHUB_REPO = "elpedro-real/audex"
+
+
+def _build_number():
+    """The exe's build number (commits in the repo when it was built), packed in by build_windows.ps1."""
+    try:
+        with open(os.path.join(getattr(sys, "_MEIPASS", HERE), "build.txt")) as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+BUILD = _build_number()
+GITHUB_URL = "https://github.com/" + GITHUB_REPO
 DISCORD = "pedrosalt"
-# Discord Rich Presence ("Listening to YTM Lite"): the Application ID from discord.com/developers/applications.
+# Discord Rich Presence ("Listening to Audex"): the Application ID from discord.com/developers/applications.
 # It is public (every Rich Presence app ships one); empty = the feature is off.
 DISCORD_APP_ID = "1579830737090248706"
 
@@ -725,7 +776,7 @@ class DiscordRPC:
 class MPV:
     """Minimal mpv JSON-IPC client. All calls must come from a single thread."""
 
-    def __init__(self):
+    def __init__(self, name="", volume=70):
         mpv = find_exe("mpv")
         if not mpv and FROZEN:
             # the single exe always unpacks mpv.exe; if it's gone, an antivirus quarantined it
@@ -734,19 +785,19 @@ class MPV:
             raise RuntimeError(
                 "mpv was not found.\n\nInstall mpv (https://mpv.io/installation/) and make sure it is "
                 "on your PATH, or put mpv.exe in the same folder as this program.")
-        tag = f"ytmlite-{os.getpid()}"
+        tag = f"audex-{os.getpid()}{name}"
         self.path = rf"\\.\pipe\{tag}" if IS_WIN else os.path.join(tempfile.gettempdir(), tag + ".sock")
         base = [mpv, "--idle=yes", "--no-config", "--no-video", "--no-terminal", "--audio-display=no",
                 f"--input-ipc-server={self.path}", "--ytdl=yes", "--ytdl-format=bestaudio/best",
                 "--cache=yes", "--demuxer-max-bytes=6MiB", "--demuxer-max-back-bytes=2MiB",
-                "--volume=70", "--audio-client-name=YTM Lite", f"--log-file={MPV_LOG_FILE}"]
+                f"--volume={volume}", "--audio-client-name=Audex"] + ([] if name else [f"--log-file={MPV_LOG_FILE}"])
         ytdlp = find_exe("yt-dlp")
         if ytdlp:
             base.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp}")
         self._buf = b""
         self._rid = 0
         self.last_error = None
-        # media keys are handled by YTM Lite itself (so Next/Previous work); older mpv lacks the option
+        # media keys are handled by Audex itself (so Next/Previous work); older mpv lacks the option
         for extra in (["--media-controls=no"], []):
             try:
                 self.proc = subprocess.Popen(base + extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -1014,6 +1065,68 @@ class _QuietLog:
         log("yt-dlp: " + str(msg)[-300:])
 
 
+class Ghost(threading.Thread):
+    """Crossfade helper: a second mpv that takes over the *end* of the song that's finishing and fades it out,
+    while the main player starts the next song. It loads the stream paused exactly at the hand-over point,
+    so the switch is seamless; then `go()` unpauses it and the fade runs here, on its own thread."""
+
+    def __init__(self, url, ua, at, volume, seconds, af):
+        super().__init__(daemon=True)
+        self.url, self.ua, self.at, self.vol, self.secs, self.af = url, ua, at, volume, seconds, af
+        self.ready = threading.Event()
+        self.started = threading.Event()
+        self.dead = False
+        self.mpv = None
+
+    def run(self):
+        try:
+            m = self.mpv = MPV(name="-xf", volume=self.vol)
+            m.request("set_property", "pause", True)
+            if self.af:
+                m.request("set_property", "af", self.af)
+            opts = f"start={self.at:.2f}" + (f",user-agent=%{len(self.ua.encode())}%{self.ua}" if self.ua else "")
+            m.request("loadfile", self.url, "replace", -1, opts)
+            if m.last_error != "success":
+                m.request("set_property", "start", f"{self.at:.2f}")
+                m.request("loadfile", self.url, "replace")
+            t0 = time.time()
+            while not self.dead and time.time() - t0 < 15:
+                p = m.get("time-pos")
+                if p is not None and abs(p - self.at) < 1.0 and not m.get("seeking"):
+                    self.ready.set()
+                    break
+                time.sleep(0.05)
+            if not self.ready.is_set():
+                return
+            while not self.dead and not self.started.wait(0.05):
+                pass
+            if self.dead:
+                return
+            m.request("set_property", "pause", False)
+            t0 = time.time()
+            while not self.dead:
+                k = (time.time() - t0) / max(0.5, self.secs)
+                if k >= 1:
+                    break
+                m.request("set_property", "volume", round(self.vol * math.cos(k * math.pi / 2), 1))
+                time.sleep(0.05)
+        except Exception as e:
+            log(f"crossfade helper failed: {e!r}")
+        finally:
+            self.dead = True
+            try:
+                if self.mpv:
+                    self.mpv.quit()
+            except Exception:
+                pass
+
+    def go(self):
+        self.started.set()
+
+    def stop(self):
+        self.dead = True
+
+
 class Resolver:
     """Finds direct audio-stream URLs ahead of time. Uses yt-dlp *inside* the app (3 warm workers, no process
     start-up per song, player code cached in memory), falling back to yt-dlp.exe if that ever fails.
@@ -1180,6 +1293,342 @@ class Resolver:
         return None
 
 
+# ---------------------------------------------------------------- Wrapped (listening stats)
+PLAYS_FILE = os.path.join(DATA_DIR, "plays.jsonl")
+_plays_lock = threading.Lock()
+
+
+def log_play(t, started, secs):
+    """One listen (30 s or more) of a song, appended to plays.jsonl."""
+    row = {"t": int(started), "s": int(secs), "id": t.get("id"), "title": t.get("title"), "artist": t.get("artist"),
+           "thumb": t.get("thumb")}
+    with _plays_lock:
+        try:
+            with open(PLAYS_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError as e:
+            log(f"couldn't save a play: {e!r}")
+
+
+def load_plays():
+    out = []
+    with _plays_lock:
+        try:
+            with open(PLAYS_FILE, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
+    return out
+
+
+def wrapped_stats(plays, period, now=None):
+    """Top songs / artists / minutes for 'month', 'year' or 'all'."""
+    now = time.localtime(now or time.time())
+    if period == "month":
+        keep = [p for p in plays if time.localtime(p["t"])[:2] == now[:2]]
+        label = time.strftime("%B %Y", now)
+    elif period == "year":
+        keep = [p for p in plays if time.localtime(p["t"])[0] == now[0]]
+        label = str(now[0])
+    else:
+        keep, label = list(plays), "All time"
+    songs, artists, days, hours = {}, {}, {}, [0] * 24
+    for p in keep:
+        sec = p.get("s") or 0
+        e = songs.setdefault(p["id"], {"id": p["id"], "title": p.get("title"), "artist": p.get("artist"),
+                                       "thumb": p.get("thumb"), "n": 0, "s": 0})
+        e["n"] += 1
+        e["s"] += sec
+        a = (p.get("artist") or "").split(",")[0].strip()
+        if a:
+            artists[a] = artists.get(a, 0) + sec
+        lt = time.localtime(p["t"])
+        day = time.strftime("%Y-%m-%d", lt)
+        days[day] = days.get(day, 0) + sec
+        hours[lt.tm_hour] += sec
+    streak = best = 0
+    prev = None
+    for d in sorted(days):
+        cur = time.mktime(time.strptime(d, "%Y-%m-%d"))
+        streak = streak + 1 if prev and round((cur - prev) / 86400) == 1 else 1
+        best, prev = max(best, streak), cur
+    peak = max(range(24), key=lambda h: hours[h]) if keep else 12
+    vibe = ("Night owl" if peak >= 22 or peak < 5 else "Early bird" if peak < 10 else
+            "Daytime listener" if peak < 17 else "Evening viber")
+    top_day = max(days, key=days.get) if days else None
+    return {"label": label, "period": period, "minutes": int(sum(p.get("s") or 0 for p in keep) / 60),
+            "plays": len(keep), "songs": sorted(songs.values(), key=lambda e: (-e["n"], -e["s"]))[:5],
+            "n_songs": len(songs), "artists": sorted(artists.items(), key=lambda kv: -kv[1])[:5],
+            "n_artists": len(artists), "streak": best, "vibe": vibe, "peak": peak,
+            "top_day": time.strftime("%a %d %b", time.strptime(top_day, "%Y-%m-%d")) if top_day else None}
+
+
+def pil_font(size, bold=False):
+    names = (["bahnschrift.ttf", "segoeuib.ttf", "arialbd.ttf"] if bold else ["segoeui.ttf", "arial.ttf"]) + \
+        (["DejaVuSans-Bold.ttf"] if bold else ["DejaVuSans.ttf"])
+    dirs = [os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts"), "/usr/share/fonts/truetype/dejavu",
+            "/Library/Fonts", "/System/Library/Fonts/Supplemental"]
+    for n in names:
+        for d in dirs:
+            p = os.path.join(d, n)
+            if os.path.isfile(p):
+                try:
+                    f = ImageFont.truetype(p, size)
+                    if n == "bahnschrift.ttf":
+                        try:
+                            f.set_variation_by_name("Bold")
+                        except Exception:
+                            pass
+                    return f
+                except OSError:
+                    pass
+    return ImageFont.load_default()
+
+
+def render_wrapped(st, covers, c1, c2, W=1080, H=1920):
+    """The shareable Wrapped card, story-sized (9:16) for Instagram / Discord / TikTok."""
+    big = gradient(W * 2, H * 2, mix("#05060b", c1, .6), mix("#05060b", c2, .62)).rotate(
+        -35, resample=Image.BICUBIC)
+    im = big.crop((W // 2, H // 2, W // 2 + W, H // 2 + H)).convert("RGBA")
+    glow = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(glow).ellipse([W * .4, -H * .12, W * 1.35, H * .32], fill=150)
+    im = Image.composite(Image.new("RGBA", (W, H), mix(c1, "#ffffff", .25)), im,
+                         glow.filter(ImageFilter.GaussianBlur(170)))
+    fade = Image.new("L", (1, 256))
+    fade.putdata([int(min(1, max(0, (i / 255 - .22) / .5)) * 150) for i in range(256)])
+    im = Image.composite(Image.new("RGBA", (W, H), (5, 6, 11, 255)), im, fade.resize((W, H)))
+    d = ImageDraw.Draw(im)
+    white, soft = (255, 255, 255, 255), (255, 255, 255, 185)
+    M = 84
+    im.alpha_composite(mark_image(100, weight=1.2), (M - 6, 92))
+    d.text((M + 122, 100), "AUDEX WRAPPED", font=pil_font(46, True), fill=white)
+    d.text((M + 122, 156), st["label"], font=pil_font(34), fill=soft)
+
+    def fit(text, font, width):
+        text = text or ""
+        while text and d.textlength(text, font=font) > width:
+            text = text[:-2] + "\u2026" if len(text) > 2 else ""
+        return text
+    if not st["plays"]:
+        d.text((M, 420), "Nothing here yet", font=pil_font(96, True), fill=white)
+        d.text((M, 560), "Listen to some music and come back:\nyour top songs and artists show up here.",
+               font=pil_font(40), fill=soft, spacing=14)
+        return im.convert("RGB")
+    d.text((M - 6, 300), f"{st['minutes']:,}", font=pil_font(200, True), fill=white)
+    d.text((M, 530), "minutes of music", font=pil_font(46, True), fill=soft)
+    y = 660
+    d.text((M, y), "TOP SONGS", font=pil_font(32, True), fill=soft)
+    y += 62
+    tf, af = pil_font(40, True), pil_font(31)
+    for i, e in enumerate(st["songs"]):
+        cv = covers.get(e["id"])
+        if cv is not None:
+            im.alpha_composite(rounded(cv.convert("RGB").resize((104, 104), Image.LANCZOS), 16), (M, y))
+        else:
+            d.rounded_rectangle([M, y, M + 104, y + 104], radius=16, fill=(255, 255, 255, 40))
+        d.text((M + 132, y + 10), fit(f"{i + 1}. {e['title']}", tf, W - M * 2 - 250), font=tf, fill=white)
+        d.text((M + 132, y + 60), fit(e.get("artist") or "", af, W - M * 2 - 250), font=af, fill=soft)
+        d.text((W - M, y + 34), f"{e['n']}\u00d7", font=pil_font(36, True), fill=soft, anchor="ra")
+        y += 128
+    y += 46
+    col2 = W // 2 + 30
+    d.text((M, y), "TOP ARTISTS", font=pil_font(32, True), fill=soft)
+    d.text((col2, y), "YOUR STATS", font=pil_font(32, True), fill=soft)
+    y0 = y + 62
+    for i, (a, sec) in enumerate(st["artists"]):
+        d.text((M, y0 + i * 58), fit(f"{i + 1}. {a}", pil_font(36, True), col2 - M - 40), font=pil_font(36, True),
+               fill=white)
+    rows = [("Songs", f"{st['n_songs']:,}"), ("Artists", f"{st['n_artists']:,}"),
+            ("Best streak", f"{st['streak']} day{'s' if st['streak'] != 1 else ''}"), ("Vibe", st["vibe"])]
+    if st.get("top_day"):
+        rows.append(("Top day", st["top_day"]))
+    for i, (k, v) in enumerate(rows):
+        d.text((col2, y0 + i * 58 + 3), k, font=pil_font(31), fill=soft)
+        d.text((W - M, y0 + i * 58), v, font=pil_font(34, True), fill=white, anchor="ra")
+    d.text((W // 2, H - 84), "made with Audex  \u00b7  github.com/" + GITHUB_REPO, font=pil_font(28), fill=soft,
+           anchor="ma")
+    return im.convert("RGB")
+
+
+# ---------------------------------------------------------------- listen together
+RELAY = "https://ntfy.sh"   # free, open-source pub/sub relay over plain HTTPS (no account, works behind any router)
+ROOM_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+
+def new_room_code():
+    c = "".join(random.SystemRandom().choice(ROOM_CHARS) for _ in range(8))
+    return c[:4] + "-" + c[4:]
+
+
+def clean_room_code(text):
+    c = re.sub(r"[^A-Za-z0-9]", "", (text or "").upper().split("AUDEX")[-1])
+    return (c[:4] + "-" + c[4:8]) if len(c) >= 8 else None
+
+
+class Room:
+    """A listen-together room: everyone in it gets everyone else's messages (small JSON dicts).
+    Messages go through the relay under a topic made from the room code; `on_msg` runs on a worker thread."""
+
+    def __init__(self, code, on_msg, on_state=None):
+        self.code = code
+        self.topic = "audex-lt-" + code.replace("-", "").lower()
+        self.me = uuid.uuid4().hex[:10]
+        self.on_msg, self.on_state = on_msg, on_state
+        self.open = True
+        self.sendq = queue.Queue()
+        self.connected = threading.Event()   # nothing is sent before we're listening, or replies would be missed
+        threading.Thread(target=self._listen, daemon=True).start()
+        threading.Thread(target=self._sender, daemon=True).start()
+
+    def send(self, **msg):
+        if self.open:
+            msg["from"] = self.me
+            self.sendq.put(msg)
+
+    def close(self):
+        self.open = False
+        self.sendq.put(None)
+
+    def _sender(self):
+        self.connected.wait(30)
+        while True:
+            msg = self.sendq.get()
+            if msg is None:
+                return
+            for attempt in range(3):
+                try:
+                    r = requests.post(f"{RELAY}/{self.topic}", data=json.dumps(msg, separators=(",", ":")).encode(),
+                                      timeout=10, headers={"User-Agent": f"{APP}/{BUILD}"})
+                    if r.status_code < 400:
+                        break
+                    log(f"together: relay answered {r.status_code}")
+                except Exception as e:
+                    log(f"together: send failed: {e!r}")
+                time.sleep(1 + attempt * 2)
+
+    def _listen(self):
+        last, fails = None, 0
+        while self.open:
+            try:
+                url = f"{RELAY}/{self.topic}/json" + (f"?since={last}" if last else "")
+                with requests.get(url, stream=True, timeout=(10, 100), headers={"User-Agent": f"{APP}/{BUILD}"}) as r:
+                    r.raise_for_status()
+                    if self.connected.is_set() and self.on_state:
+                        self.on_state(True)
+                    self.connected.set()
+                    fails = 0
+                    for line in r.iter_lines(chunk_size=1):   # hand each message over the moment it arrives
+                        if not self.open:
+                            return
+                        if not line:
+                            continue
+                        ev = json.loads(line)
+                        if ev.get("event") != "message":
+                            continue
+                        last = ev.get("id") or last
+                        try:
+                            msg = json.loads(ev.get("message") or "{}")
+                        except ValueError:
+                            continue
+                        if isinstance(msg, dict) and msg.get("from") != self.me:
+                            self.on_msg(msg)
+            except Exception as e:
+                if not self.open:
+                    return
+                fails += 1
+                log(f"together: connection lost ({e!r}), reconnecting")
+                if self.on_state and fails == 2:
+                    self.on_state(False)
+                time.sleep(min(15, 2 * fails))
+
+
+# ---------------------------------------------------------------- Spotify import / sync
+SPOTIFY_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album|track)[/:]([A-Za-z0-9]{10,32})")
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0 Safari/537.36")
+
+
+def spotify_link(text):
+    m = SPOTIFY_RE.search(text or "")
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _find_key(o, key):
+    if isinstance(o, dict):
+        if key in o:
+            return o
+        o = list(o.values())
+    if isinstance(o, list):
+        for v in o:
+            r = _find_key(v, key)
+            if r is not None:
+                return r
+    return None
+
+
+def spotify_tracks(kind, sid):
+    """Name + songs of a public Spotify playlist / album / track, read from Spotify's embed player page (no
+    Spotify account or API key needed). Returns (name, [{"key", "title", "artist", "ms"}])."""
+    r = requests.get(f"https://open.spotify.com/embed/{kind}/{sid}", timeout=20,
+                     headers={"User-Agent": BROWSER_UA, "Accept-Language": "en"})
+    r.raise_for_status()
+    m = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', r.text, re.S)
+    if not m:
+        raise RuntimeError("Spotify's page changed (no data found)")
+    data = json.loads(m.group(1))
+    ent = _find_key(data, "trackList") or (_find_key(data, "entity") or {}).get("entity") or {}
+    name = ent.get("name") or ent.get("title") or "Spotify " + kind
+    rows = ent.get("trackList") or ([ent] if kind == "track" else [])
+    out = []
+    for t in rows:
+        title = t.get("title") or t.get("name") or ""
+        artist = t.get("subtitle") or ", ".join(a.get("name", "") for a in t.get("artists") or [] if isinstance(a, dict))
+        if title:
+            out.append({"key": t.get("uri") or f"{title}|{artist}", "title": title,
+                        "artist": re.sub(r"\s+", " ", artist).strip(), "ms": t.get("duration") or 0})
+    if not out:
+        raise RuntimeError("no songs found (is the playlist public?)")
+    return name, out
+
+
+def _norm(t):
+    t = re.sub(r"\(.*?\)|\[.*?\]|- .*remaster.*|feat\..*", "", (t or "").lower())
+    return re.sub(r"[^a-z0-9\u00c0-\uffff]+", " ", t).strip()
+
+
+def match_on_youtube(yt, st):
+    """Best YouTube Music song for a Spotify track: same title and artist, length within a few seconds."""
+    q = f"{st['title']} {st['artist'].split(',')[0]}"
+    try:
+        res = yt.search(q, filter="songs", limit=5) or []
+    except Exception:
+        return None
+    cands = [t for t in (track_from(r) for r in res[:5]) if t]
+    if not cands:
+        return None
+    want_t, want_a, want_s = _norm(st["title"]), _norm(st["artist"].split(",")[0]), (st.get("ms") or 0) / 1000
+
+    def score(t):
+        sc = 0.0
+        nt = _norm(t["title"])
+        if nt == want_t:
+            sc += 3
+        elif want_t and (want_t in nt or nt in want_t):
+            sc += 1.5
+        if want_a and want_a in _norm(t["artist"]):
+            sc += 2
+        d = _secs(t.get("dur"))
+        if want_s and d:
+            sc += max(0.0, 2 - abs(d - want_s) / 4)
+        return sc
+    best = max(cands, key=score)
+    return best if score(best) >= 2 else None
+
+
 # ---------------------------------------------------------------- MP3 downloads
 def safe_name(text):
     """A file name Windows accepts."""
@@ -1194,7 +1643,7 @@ def safe_name(text):
 def default_download_dir():
     home = os.path.expanduser("~")
     base = os.path.join(home, "Downloads")
-    return os.path.join(base if os.path.isdir(base) else home, "YTM Lite")
+    return os.path.join(base if os.path.isdir(base) else home, "Audex")
 
 
 def open_in_folder(path):
@@ -1218,7 +1667,7 @@ def id3_tag(title="", artist="", album="", cover=None):
     def frame(fid, data):
         return fid.encode() + struct.pack(">I", len(data)) + b"\x00\x00" + data
     body = b""
-    for fid, val in (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TSSE", "YTM Lite")):
+    for fid, val in (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TSSE", "Audex")):
         if val:
             body += frame(fid, b"\x01" + str(val).encode("utf-16"))
     if cover:
@@ -1316,7 +1765,7 @@ class Downloader:
             return "exists", dest
         os.makedirs(self.folder, exist_ok=True)
         self.report("start", t, None)
-        tmp = tempfile.mkdtemp(prefix="ytmlite-dl-")
+        tmp = tempfile.mkdtemp(prefix="audex-dl-")
         try:
             src, err = self._fetch(t["id"], tmp)
             if not src:
@@ -1442,9 +1891,17 @@ def viz_filter():
     return "@viz:lavfi=[" + g + "]"
 
 
-def af_chain(cfg):
-    parts = [eq_filter(cfg)]
-    if cfg.get("visualizer", True):
+def karaoke_filter():
+    """Karaoke: removes what's in the middle of the stereo image (the lead vocal) above 160 Hz, and keeps the
+    bass and kick (also in the middle) so the song doesn't go thin. Vocals drop by ~25 dB."""
+    return ("@karaoke:lavfi=[aformat=channel_layouts=stereo,asplit=2[k0][k1];"
+            "[k0]lowpass=f=160,lowpass=f=160[lo];[k1]highpass=f=160,highpass=f=160,stereotools=mlev=0.02[hi];"
+            "[lo][hi]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3]")
+
+
+def af_chain(cfg, viz=True):
+    parts = [karaoke_filter() if cfg.get("karaoke") else "", eq_filter(cfg)]
+    if viz and cfg.get("visualizer", True):
         parts.append(viz_filter())
     return ",".join(p for p in parts if p)
 
@@ -1637,7 +2094,7 @@ def clean_title(title):
 
 def lrclib_lyrics(track):
     """Free lyrics database with time-synced lyrics (lrclib.net)."""
-    hdr = {"User-Agent": f"YTM Lite ({GITHUB_URL})"}
+    hdr = {"User-Agent": f"Audex ({GITHUB_URL})"}
     title = clean_title(track.get("title"))
     artist = re.split(r",| & | x | feat\.? | ft\.? ", track.get("artist") or "", flags=re.I)[0].strip()
     if " - " in title and not artist:
@@ -2476,7 +2933,8 @@ class LyricsView:
         self.c.tag_bind("sync_late", "<Button-1>", lambda e: app.lyr_nudge(-0.5))
         self.c.tag_bind("sync_mid", "<Button-1>", lambda e: app.lyr_nudge(-app.s["lyr_offsets"].get(
             (app.current() or {}).get("id"), 0.0)))
-        for tg in ("sync_early", "sync_late", "sync_mid"):
+        self.c.tag_bind("kar", "<Button-1>", lambda e: app.set_karaoke(not app.s.get("karaoke")))
+        for tg in ("sync_early", "sync_late", "sync_mid", "kar"):
             self.c.tag_bind(tg, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
             self.c.tag_bind(tg, "<Leave>", lambda e: self.c.configure(cursor=""))
         self.c.tag_bind("line", "<Enter>", lambda e: self.c.configure(cursor="hand2") if self._synced() else None)
@@ -2569,7 +3027,7 @@ class LyricsView:
         """'Lyrics early / late' nudge buttons, only for synced lyrics."""
         c, sc = self.c, self.sc
         c.delete("sync")
-        if self.state != "ok" or not self.data or not self._synced():
+        if self.state != "ok" or not self.data:
             return
         t = self.app.current()
         off = self.app.s["lyr_offsets"].get(t["id"], 0.0) if t else 0.0
@@ -2577,8 +3035,12 @@ class LyricsView:
         x = self._hdr_w - self._hdr_pad
         y = int(34 * sc)
         f = (HEAD, -int(12 * sc), "bold")
-        for tag, text in (("sync_late", "LATER ›"), ("sync_mid", f"SYNC {off:+.1f}s" if off else "SYNC"),
-                          ("sync_early", "‹ EARLIER")):
+        on = bool(self.app.s.get("karaoke"))
+        tid = c.create_text(x, y, text="\u266a KARAOKE: ON" if on else "\u266a KARAOKE", anchor="e",
+                            fill=T["accent"] if on else cur_c, font=f, tags=("sync", "hdr", "kar"))
+        x = c.bbox(tid)[0] - int(28 * sc)
+        for tag, text in ((("sync_late", "LATER ›"), ("sync_mid", f"SYNC {off:+.1f}s" if off else "SYNC"),
+                           ("sync_early", "‹ EARLIER")) if self._synced() else ()):
             tid = c.create_text(x, y, text=text, anchor="e", fill=cur_c if tag != "sync_mid" else past_c, font=f,
                                 tags=("sync", "hdr", tag))
             bb = c.bbox(tid)
@@ -2705,7 +3167,7 @@ class ChillMode:
         r = app.root
         w = self.win = tk.Toplevel(r)
         w.configure(bg="#000000")
-        w.title("YTM Lite – Chill")
+        w.title("Audex – Chill")
         # open on the monitor the main window is on
         try:
             w.geometry(f"+{max(0, r.winfo_rootx() + 40)}+{max(0, r.winfo_rooty() + 40)}")
@@ -3280,7 +3742,7 @@ class Overlay:
     def refresh(self):
         t = self.app.current()
         self._line = None
-        self._put(self.title, t["title"] if t else "YTM Lite", 14, True)
+        self._put(self.title, t["title"] if t else "Audex", 14, True)
         self._put(self.artist, t.get("artist", "") if t else "Nothing playing", 11)
         self.app._set_cover(self.cover, t.get("thumb") if t else None, self._cov_px or self.Z(64))
 
@@ -3412,7 +3874,7 @@ class Overlay:
 
     def _menu(self, e):
         a = self.app
-        items = [("Open YTM Lite", a.show_window), ("Play / Pause", a.toggle), ("Next", a.next), ("-", None)]
+        items = [("Open Audex", a.show_window), ("Play / Pause", a.toggle), ("Next", a.next), ("-", None)]
         cur = a.s.get("overlay_size", "Medium")
         for name in OVERLAY_SIZES:
             items.append((("✓  " if name == cur else "     ") + f"Size: {name}",
@@ -3538,6 +4000,10 @@ class App:
         self._rpc_setup()
         self.auth_expired = False
         self.root.after(3000, self.check_sign_in)
+        self.root.after(20000, self.sync_spotify)
+        self.update_ready = None
+        self.latest_build = None
+        self.root.after(8000, self._update_loop)
         self.root.after(10000, self._idle_check)
 
     # ------------------------------------------------ settings / ytmusic / tasks
@@ -3624,7 +4090,7 @@ class App:
         try:
             ico = app_icon(256)
             if IS_WIN:
-                path = os.path.join(DATA_DIR, "logo3.ico")
+                path = os.path.join(DATA_DIR, "audex-logo.ico")
                 if not os.path.exists(path):
                     write_ico(path)
                 self.root.iconbitmap(path)
@@ -3748,7 +4214,7 @@ class App:
         for name, builder in (("home", self._page_home), ("lyrics", self._page_lyrics),
                               ("now", self._page_now), ("search", self._page_search),
                               ("library", self._page_library), ("queue", self._page_queue),
-                              ("eq", self._page_eq), ("settings", self._page_settings),
+                              ("eq", self._page_eq), ("wrapped", self._page_wrapped), ("settings", self._page_settings),
                               ("collection", self._page_collection)):
             f = ctk.CTkFrame(self.main, fg_color="transparent")
             builder(f)
@@ -3771,7 +4237,7 @@ class App:
         self.icon_btn(left, "sidebar", self.toggle_sidebar, size=18, box=34).pack(side="left", padx=(2, 10))
         li = app_icon(96)
         ctk.CTkLabel(left, text="", image=ctk.CTkImage(li, li, size=(30, 30))).pack(side="left")
-        ctk.CTkLabel(left, text="YTM LITE", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
+        ctk.CTkLabel(left, text="AUDEX", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
                      text_color=T["fg"]).pack(side="left", padx=(10, 8))
         ctk.CTkButton(left, text=T["name"].upper(), height=24, width=0, corner_radius=7, border_width=1,
                       border_color=T["line"], fg_color=T["side"], hover_color=T["hover"], text_color=T["dim"],
@@ -3797,13 +4263,30 @@ class App:
             return ctk.CTkButton(right, text=text, command=cmd, height=36, width=0, corner_radius=12, border_width=1,
                                  border_color=T["line"], fg_color=T["side"], hover_color=T["hover"],
                                  text_color=T["fg"], font=self.f_bold, image=self.icon(icon, T["dim"], 16))
-        top_pill("Chill", "chill", self.toggle_chill).pack(side="left", padx=(0, 8))
+        self.btn_lt = top_pill("Together", "together", lambda: self.together_menu())
+        self.btn_lt.pack(side="left", padx=(0, 8))
+        self.btn_chill = top_pill("Chill", "chill", self.toggle_chill)
+        self.btn_chill.pack(side="left", padx=(0, 8))
         self.btn_ov = top_pill("Overlay", "overlay", self.toggle_overlay)
+        tb.bind("<Configure>", lambda e: self.root.after_idle(self._fit_topbar), add="+")
         self.btn_ov.pack(side="left", padx=(0, 8))
         self.btn_panel = self.icon_btn(right, "panel", self.toggle_panel, size=18, box=36,
                                        color=T["accent"] if self.s["panel_on"] else T["dim"])
         self.btn_panel.configure(border_width=1, border_color=T["line"], fg_color=T["side"], corner_radius=12)
         self.btn_panel.pack(side="left")
+
+    def _fit_topbar(self):
+        """Labels on the top-right pills only when there's room; otherwise just their icons."""
+        try:
+            wide = self.topbar.winfo_width() >= 1240
+            if getattr(self, "_tb_wide", None) == wide:
+                return
+            self._tb_wide = wide
+            for b, label in ((self.btn_chill, "Chill"), (self.btn_ov, "Overlay")):
+                b.configure(text=label if wide else "", width=0 if wide else 36)
+            self._lt_ui()
+        except (AttributeError, tk.TclError):
+            pass
 
     # ------------------------------------------------ sidebar
     def _build_sidebar(self):
@@ -3824,7 +4307,8 @@ class App:
         for key, label, ic in (("home", "Home", "home"), ("now", "Now Playing", "now"),
                                ("lyrics", "Lyrics", "lyrics"), ("search", "Search", "search"),
                                ("library", "Library", "library"), ("queue", "Queue", "queue"),
-                               ("eq", "Studio EQ", "eq"), ("settings", "Settings", "settings")):
+                               ("eq", "Studio EQ", "eq"), ("wrapped", "Wrapped", "wrapped"),
+                               ("settings", "Settings", "settings")):
             b = ctk.CTkButton(sb, text="" if small else "  " + label, anchor="center" if small else "w", height=38,
                               width=44 if small else 0, corner_radius=11, font=self.f_bold, border_width=1,
                               border_color=T["side"], fg_color="transparent", hover_color=T["hover"],
@@ -3992,6 +4476,8 @@ class App:
             self.np.layout()
         elif name == "eq":
             self.eqc.redraw()
+        elif name == "wrapped":
+            self.refresh_wrapped()
         elif name == "lyrics":
             self.lyr.layout()
         elif name == "home":
@@ -5021,6 +5507,7 @@ class App:
         self.lib_tab.set("Saved")
         self.lib_tab.pack(side="left")
         self.pill(tabs, "New playlist", lambda: self.new_playlist(), icon="addlist").pack(side="right")
+        self.pill(tabs, "From Spotify", lambda: self.import_spotify(), icon="link").pack(side="right", padx=(0, 8))
         self.lib_list = ItemList(f, self, self._activate_item, menu=self._item_menu, on_delete=self._lib_delete)
         self.lib_list.pack(fill="both", expand=True)
 
@@ -5164,7 +5651,7 @@ class App:
         ctk.CTkLabel(row, text="or drag the overlay's edges to resize it", font=self.f_small,
                      text_color=T["faint"]).pack(side="left", padx=(14, 0))
         self.sw_viz = self.switch(ov, "Live spectrum visualizer (uses ~1% CPU)", self._toggle_viz)
-        self.sw_ovstart = self.switch(ov, "Open the overlay when YTM Lite starts",
+        self.sw_ovstart = self.switch(ov, "Open the overlay when Audex starts",
                                       lambda: self._set("overlay_on", bool(self.sw_ovstart.get())))
         self.sw_np = self.switch(ov, "Start on the Now Playing screen (instead of Home)",
                                  lambda: self._set("start_page", "now" if self.sw_np.get() else "home"))
@@ -5250,6 +5737,23 @@ class App:
         ctk.CTkLabel(ch, text="Sleep timer: click the moon in the player bar.", font=self.f_small,
                      text_color=T["faint"], anchor="w").pack(fill="x", padx=22, pady=(4, 16))
 
+        # playback: crossfade + karaoke
+        pb = self.card(f)
+        pb.pack(fill="x", pady=(12, 0))
+        ctk.CTkLabel(pb, text="Playback", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
+                                                                                            pady=(16, 2))
+        ctk.CTkLabel(pb, text="Crossfade: the end of a song blends smoothly into the next one, like a DJ mix.",
+                     font=self.f_small, text_color=T["dim"], anchor="w").pack(fill="x", padx=22, pady=(0, 8))
+        cf_names = {"Off": 0, "3 s": 3, "6 s": 6, "10 s": 10, "15 s": 15}
+        self.cf_seg = self.segmented(pb, list(cf_names), lambda v: self._set("crossfade", cf_names[v]))
+        self.cf_seg.set(next((k for k, v in cf_names.items() if v == self.s.get("crossfade")), "6 s"))
+        self.cf_seg.pack(anchor="w", padx=22)
+        self.sw_karaoke = self.switch(pb, "Karaoke mode: takes the singer's voice out so you can sing along "
+                                          "(also on the Lyrics page)", lambda: self.set_karaoke(bool(self.sw_karaoke.get())))
+        if self.s.get("karaoke"):
+            self.sw_karaoke.select()
+        self.sw_karaoke.pack(anchor="w", padx=22, pady=(14, 16))
+
         # app
         card = self.card(f)
         card.pack(fill="x", pady=(12, 0))
@@ -5267,6 +5771,17 @@ class App:
             sw.pack(anchor="w", padx=22, pady=4)
         if not self._rpc_id():
             self.sw_rpc.configure(state="disabled")
+        self.sw_autoupd = self.switch(card, "Update Audex automatically (downloads in the background, installs "
+                                            "on restart)", lambda: self._set("auto_update", bool(self.sw_autoupd.get())))
+        if self.s.get("auto_update", True):
+            self.sw_autoupd.select()
+        self.sw_autoupd.pack(anchor="w", padx=22, pady=4)
+        urow = ctk.CTkFrame(card, fg_color="transparent")
+        urow.pack(fill="x", padx=22, pady=(8, 0))
+        self.upd_btn = self.pill(urow, "Check for updates", lambda: self.check_update(manual=True), icon="refresh")
+        self.upd_btn.pack(side="left")
+        self.upd_lbl = ctk.CTkLabel(urow, text=self._update_text(), font=self.f_small, text_color=T["dim"], anchor="w")
+        self.upd_lbl.pack(side="left", padx=12)
         ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=T["faint"],
                      anchor="w").pack(fill="x", padx=22, pady=(6, 16))
 
@@ -5286,6 +5801,25 @@ class App:
         self.pill(row, "Change folder…", self.choose_download_dir, icon="download").pack(side="left")
         self.pill(row, "Open folder", lambda: (os.makedirs(self.download_dir(), exist_ok=True),
                                                open_in_folder(self.download_dir()))).pack(side="left", padx=8)
+
+        # spotify
+        card = self.card(f)
+        card.pack(fill="x", pady=(12, 0))
+        ctk.CTkLabel(card, text="Spotify sync", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
+                                                                                                  pady=(16, 2))
+        ctk.CTkLabel(card, text="Bring your Spotify playlists over: paste a link and Audex finds every song on YouTube "
+                                "Music. With your account connected it becomes a real YouTube Music playlist, and songs "
+                                "you add on Spotify later are synced over every time Audex starts.",
+                     font=self.f_small, text_color=T["dim"], anchor="w", justify="left",
+                     wraplength=760).pack(fill="x", padx=22, pady=(0, 8))
+        self.sp_box = ctk.CTkFrame(card, fg_color="transparent")
+        self.sp_box.pack(fill="x", padx=22)
+        self._refresh_spotify_ui()
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(8, 18))
+        self.pill(row, "Import from Spotify…", lambda: self.import_spotify(), primary=True,
+                  icon="link").pack(side="left")
+        self.pill(row, "Sync now", lambda: self.sync_spotify(manual=True), icon="refresh").pack(side="left", padx=8)
 
         # credits
         foot = ctk.CTkFrame(f, fg_color="transparent")
@@ -5560,6 +6094,9 @@ class App:
         q = self.search_entry.get().strip()
         if not q:
             return
+        if spotify_link(q):
+            self.import_spotify(q)
+            return
         link = parse_link(q)
         if link:
             self.open_link(*link)
@@ -5762,10 +6299,10 @@ class App:
                     "Connect your account in Settings to see your YouTube Music likes"
                 if not local:
                     raise RuntimeError(why)
-                self.ui.put(("call", lambda: self.toast(why + " - showing songs liked in YTM Lite", 6000)))
-                return {"kind": "playlist", "id": cid, "title": "Liked songs", "artist": "Liked in YTM Lite",
+                self.ui.put(("call", lambda: self.toast(why + " - showing songs liked in Audex", 6000)))
+                return {"kind": "playlist", "id": cid, "title": "Liked songs", "artist": "Liked in Audex",
                         "dur": f"{len(local)} songs", "thumb": local[0].get("thumb"),
-                        "sub": f"{len(local)} songs you liked in YTM Lite", "tracks": local}
+                        "sub": f"{len(local)} songs you liked in Audex", "tracks": local}
         else:
             p = yt.get_playlist(cid, limit=1000)
         thumb = pick_thumb(p.get("thumbnails"), 300)
@@ -5945,6 +6482,9 @@ class App:
         self.task(work, done, fail)
 
     def add_link(self):
+        if spotify_link(self.link_entry.get()):
+            self.import_spotify(self.link_entry.get())
+            return
         link = parse_link(self.link_entry.get())
         if not link:
             self.toast("That doesn't look like a YouTube or YouTube Music link")
@@ -6191,6 +6731,18 @@ class App:
             self.save_settings()
             self.toast(f"Deleted preset “{name}”")
 
+    def set_karaoke(self, on):
+        self.s["karaoke"] = bool(on)
+        self.apply_eq()
+        for w, fn in ((getattr(self, "sw_karaoke", None), "select" if on else "deselect"),):
+            if w:
+                getattr(w, fn)()
+        try:
+            self.lyr.draw_sync()
+        except (AttributeError, tk.TclError):
+            pass
+        self.toast("Karaoke on: the singer is turned down (works best on studio songs)" if on else "Karaoke off")
+
     def apply_eq(self, save=True):
         if self.engine:
             self.engine.send("af", af_chain(self.s))
@@ -6282,10 +6834,14 @@ class App:
         self.refresh_queue()
 
     def play_now(self, item):
+        if self._lt_guest_action("play", track=self._lt_track(item)):
+            return
         self.queue = [dict(item)]
         self.play_index(0)
 
     def enqueue(self, item, nxt=False):
+        if self._lt_guest_action("add", track=self._lt_track(item), next=nxt):
+            return
         if nxt and self.index >= 0:
             self.queue.insert(self.index + 1, dict(item))
         else:
@@ -6304,11 +6860,24 @@ class App:
             out.append((j, self.queue[j]))
         return out
 
+    def _play_index_local(self, i):
+        g, self.lt_guest = getattr(self, "lt_guest", False), False
+        try:
+            self.play_index(i)
+        finally:
+            self.lt_guest = g
+
     def play_index(self, i):
+        if getattr(self, "lt_guest", False):   # e.g. double-clicking a song in the queue
+            if 0 <= i < len(self.queue):
+                self._lt_guest_action("play", track=self._lt_track(self.queue[i]))
+            return
         if not (0 <= i < len(self.queue)):
             return
+        self._flush_play()
         self.index = i
         t = self.queue[i]
+        self._play_rec = (dict(t), time.time())
         self._start_track(t["id"])
         self.pos, self.dur = 0, 0
         self._pos_at = (0.0, time.time())
@@ -6413,7 +6982,7 @@ class App:
                 # we can't always tell which are yours (the owner name isn't always your account name), so list
                 # them all: yours first, and YouTube's answer tells us if one can't be changed
                 (mine if not a or not me or a == me else others).append((pid, p.get("title") or "Playlist"))
-            # playlists pinned / saved in YTM Lite too (e.g. one opened from a link that isn't in the library)
+            # playlists pinned / saved in Audex too (e.g. one opened from a link that isn't in the library)
             for x in self.s.get("saved") or []:
                 pid = x.get("id")
                 if x.get("kind") == "playlist" and pid and pid not in seen and pid != "LM" and not pid.startswith("RD"):
@@ -6492,7 +7061,7 @@ class App:
         vids = list(dict.fromkeys(i["id"] for i in (items or []) if i and i.get("id")))
 
         def work():
-            r = self.yt().create_playlist(name, "Made with YTM Lite", privacy_status="PRIVATE",
+            r = self.yt().create_playlist(name, "Made with Audex", privacy_status="PRIVATE",
                                           video_ids=vids or None)
             if not isinstance(r, str):
                 raise RuntimeError(str(r)[:200])
@@ -6507,6 +7076,443 @@ class App:
 
         self.task(work, done, fail=lambda m: self.auth_failed(m, "create a playlist") if self.is_auth_error(m)
                   else self.toast(f"Couldn't create the playlist: {m}", 6000))
+
+    # ------------------------------------------------ Wrapped
+    def _page_wrapped(self, f):
+        top = ctk.CTkFrame(f, fg_color="transparent")
+        top.pack(fill="x")
+        self.heading(top, "Wrapped", "Your listening, summed up. Save it and share it.").pack(side="left")
+        self.pill(top, "Save image", self.save_wrapped, primary=True, icon="download").pack(side="right", anchor="s")
+        names = {"This month": "month", "This year": "year", "All time": "all"}
+        self.wr_seg = self.segmented(f, list(names), lambda v: self.refresh_wrapped(names[v]))
+        self.wr_seg.set("This month")
+        self.wr_seg.pack(anchor="w", pady=(12, 10))
+        self.wr_img = ctk.CTkLabel(f, text="", font=self.f_body, text_color=T["dim"])
+        self.wr_img.pack(fill="both", expand=True)
+        self.wr_img.bind("<Configure>", lambda e: self.later("wr-fit", 120, self._fit_wrapped))
+        self._wr_period = "month"
+        self._wr_card = None
+
+    def refresh_wrapped(self, period=None):
+        self._wr_period = period = period or self._wr_period
+        c1, c2 = T["accent"], T["accent2"]
+
+        def work():
+            st = wrapped_stats(load_plays(), period)
+            covers = {}
+            for e in st["songs"]:
+                if e.get("thumb"):
+                    try:
+                        r = requests.get(hires(e["thumb"], 226), timeout=8)
+                        covers[e["id"]] = Image.open(io.BytesIO(r.content))
+                        covers[e["id"]].load()
+                    except Exception:
+                        pass
+            return st, render_wrapped(st, covers, c1, c2)
+
+        def done(r):
+            if period != self._wr_period:
+                return
+            self._wr_stats, self._wr_card = r
+            self._fit_wrapped()
+        self.task(work, done, fail=lambda m: self.wr_img.configure(text=f"Couldn't make your Wrapped: {m}"))
+
+    def _fit_wrapped(self):
+        card = getattr(self, "_wr_card", None)
+        if card is None:
+            return
+        try:
+            h = max(200, self.wr_img.winfo_height() - 4)
+            w = int(h * card.width / card.height)
+            if w > self.wr_img.winfo_width() - 4:
+                w = max(160, self.wr_img.winfo_width() - 4)
+                h = int(w * card.height / card.width)
+            self.wr_img.configure(image=ctk.CTkImage(card, card, size=(w, h)), text="")
+        except tk.TclError:
+            pass
+
+    def save_wrapped(self):
+        card = getattr(self, "_wr_card", None)
+        if card is None:
+            return
+        folder = self.download_dir()
+        try:
+            os.makedirs(folder, exist_ok=True)
+            name = safe_name(f"Audex Wrapped - {self._wr_stats['label']}") + ".png"
+            path = os.path.join(folder, name)
+            card.save(path)
+        except OSError as e:
+            self.toast(f"Couldn't save it: {e}", 6000)
+            return
+        self.toast(f"Saved {name}  ·  click to show", 7000, action=lambda: open_in_folder(path))
+
+    def _flush_play(self):
+        """Count the song that just stopped if it was listened to for 30 s or more."""
+        rec = getattr(self, "_play_rec", None)
+        acc = getattr(self, "_listen_acc", 0.0)
+        self._play_rec, self._listen_acc = None, 0.0
+        if rec and acc >= 30:
+            log_play(rec[0], rec[1], acc)
+
+    # ------------------------------------------------ listen together
+    @staticmethod
+    def _lt_track(t):
+        return {k: t.get(k) for k in ("kind", "id", "title", "artist", "album", "dur", "thumb", "aid") if t.get(k)}
+
+    def _lt_name(self):
+        n = self.s.get("display_name")
+        if not n:
+            n = self._ask_text("Your name (friends in the session see it)", "Listen together")[:24] or "Friend"
+            self._set("display_name", n)
+        return n
+
+    def together_menu(self):
+        b = self.btn_lt
+        x, y = b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 4
+        lt = getattr(self, "lt", None)
+        if not lt:
+            self.popup_menu([("Start a session (you're the DJ)", self.lt_host_start),
+                             ("Join a friend's session…", self.lt_join)], x, y)
+            return
+        entries = [(f"Code: {lt.code}   (click to copy the invite)", self.lt_copy_invite), ("-", None)]
+        entries += [(("★ " if k == self._lt_host_id else "• ") + n, lambda: None)
+                    for k, n in self._lt_names.items()] or [("Waiting for friends to join…", lambda: None)]
+        entries += [("-", None), ("Leave the session" if not self.lt_host else "End the session", self.lt_leave)]
+        self.popup_menu(entries, x, y)
+
+    def lt_copy_invite(self):
+        lt = getattr(self, "lt", None)
+        if not lt:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(f"Listen with me on Audex! Open Audex → Together → Join, and enter the code "
+                                   f"{lt.code}\nGet Audex (free): {GITHUB_URL}")
+        self.toast(f"Invite copied: send it to your friends (code {lt.code})", 6000)
+
+    def _lt_open(self, code, host):
+        name = self._lt_name()
+        self.lt_host, self.lt_guest = host, not host
+        self._lt_names = {}
+        self._lt_host_id = None
+        self._lt_target = None
+        self._lt_last_sent = None
+        self.lt = Room(code, lambda m: self.ui.put(("call", lambda: self._lt_msg(m))),
+                       lambda ok: self.ui.put(("call", lambda: self._lt_conn(ok))))
+        if host:
+            self._lt_host_id = self.lt.me
+        self._lt_names[self.lt.me] = name + " (you)"
+        self.lt.send(t="hello", name=name, host=host)
+        self._lt_ui()
+
+    def lt_host_start(self):
+        self._lt_open(new_room_code(), True)
+        self.lt_copy_invite()
+        self.toast(f"👥 Session started: code {self.lt.code} (invite copied). Everyone hears what you play.", 9000)
+        self._lt_broadcast(force=True)
+
+    def lt_join(self, code=None):
+        code = clean_room_code(code or self._ask_text("Enter the code your friend sent you (like K7P2-9QXM)",
+                                                      "Join a session"))
+        if not code:
+            return
+        self._lt_open(code, False)
+        self.toast(f"Joining {code}… waiting for the host", 8000)
+
+    def lt_leave(self):
+        lt = getattr(self, "lt", None)
+        if not lt:
+            return
+        lt.send(t="end" if self.lt_host else "bye")
+        threading.Timer(2.0, lt.close).start()   # let the goodbye go out
+        self.lt = None
+        self.lt_host = self.lt_guest = False
+        self._lt_ui()
+        self.toast("Left the listening session")
+
+    def _lt_conn(self, ok):
+        if getattr(self, "lt", None):
+            self.toast("Listen together: reconnected" if ok else "Listen together: connection lost, retrying…", 4000)
+
+    def _lt_ui(self):
+        try:
+            lt = getattr(self, "lt", None)
+            n = len(getattr(self, "_lt_names", {}) or {})
+            wide = getattr(self, "_tb_wide", True)
+            self.btn_lt.configure(text=(f"Together · {n}" if lt else "Together") if wide else (str(n) if lt else ""),
+                                  width=0 if wide else 36,
+                                  fg_color=T["accent"] if lt else T["side"],
+                                  text_color=T["on_accent"] if lt else T["fg"],
+                                  image=self.icon("together", T["on_accent"] if lt else T["dim"], 16))
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _lt_state(self):
+        t = self.current()
+        p0, t0 = self._pos_at
+        pos = p0 + (time.time() - t0) if self._clock_runs else p0
+        return {"track": self._lt_track(t) if t else None, "pos": round(pos, 2), "at": time.time(),
+                "paused": not self._clock_runs or self._play_icon == "play",
+                "next": [self._lt_track(x) for _, x in self.up_next(3)]}
+
+    def _lt_broadcast(self, force=False):
+        """Host: send the playback state when it changed (song, pause, or a seek)."""
+        if not (getattr(self, "lt", None) and self.lt_host):
+            return
+        st = self._lt_state()
+        key = ((st["track"] or {}).get("id"), st["paused"])
+        last = self._lt_last_sent
+        if not force and last and last[0] == key:
+            exp = last[1] + (0 if st["paused"] else time.time() - last[2])
+            if abs(exp - st["pos"]) < 2.5:
+                return
+        self._lt_last_sent = (key, st["pos"], time.time())
+        self.lt.send(t="state", **st)
+
+    def _lt_msg(self, m):
+        if not getattr(self, "lt", None):
+            return
+        t, who = m.get("t"), m.get("from")
+        name = str(m.get("name") or self._lt_names.get(who) or "Someone")[:24]
+        if t == "hello":
+            new = who not in self._lt_names
+            self._lt_names[who] = name
+            if m.get("host"):
+                self._lt_host_id = who
+            if self.lt_host:
+                self.lt.send(t="roster", names={k: v.replace(" (you)", "") for k, v in self._lt_names.items()},
+                             host=self.lt.me)
+                self._lt_broadcast(force=True)
+            if new:
+                self.toast(f"👥 {name} joined", 4000)
+        elif t == "roster" and self.lt_guest:
+            me = self.lt.me
+            self._lt_names = {k: (v + " (you)" if k == me else v) for k, v in (m.get("names") or {}).items()}
+            self._lt_names.setdefault(me, self.s.get("display_name", "You") + " (you)")
+            self._lt_host_id = m.get("host")
+        elif t == "bye":
+            if self._lt_names.pop(who, None):
+                self.toast(f"{name} left", 3500)
+                if self.lt_host:
+                    self.lt.send(t="roster", names={k: v.replace(" (you)", "") for k, v in self._lt_names.items()},
+                                 host=self.lt.me)
+        elif t == "end" and self.lt_guest:
+            self.lt.close()
+            self.lt = None
+            self.lt_guest = False
+            self.toast("The host ended the listening session", 6000)
+        elif t == "state" and self.lt_guest:
+            self._lt_host_id = who
+            self._lt_apply(m)
+        elif self.lt_host and t in ("ctl", "play", "add"):
+            # guests can steer: their buttons arrive here and the host's player does it for everyone
+            tr = m.get("track")
+            if t == "play" and tr:
+                self.play_now(tr)
+                self.toast(f"{name} played “{short(tr.get('title'), 30)}”", 4000)
+            elif t == "add" and tr:
+                self.enqueue(tr, nxt=bool(m.get("next")))
+                self.toast(f"{name} added “{short(tr.get('title'), 30)}”", 4000)
+            elif t == "ctl":
+                {"toggle": self.toggle, "next": self.next, "prev": self.prev}.get(m.get("do"), lambda: None)()
+        self._lt_ui()
+
+    def _lt_apply(self, m):
+        """Guest: follow the host's song, position and pause state."""
+        tr = m.get("track")
+        if not tr:
+            return
+        cur = self.current()
+        self._lt_target = {"pos": float(m.get("pos") or 0), "at": float(m.get("at") or time.time()),
+                           "paused": bool(m.get("paused")), "id": tr["id"]}
+        if not cur or cur.get("id") != tr["id"]:
+            self.queue = [tr] + [x for x in (m.get("next") or []) if x]
+            self._lt_playing = True
+            self._play_index_local(0)
+        else:
+            self.queue[self.index + 1:] = [x for x in (m.get("next") or []) if x]
+            self.refresh_panel()
+        self._lt_follow()
+
+    def _lt_follow(self, s=None):
+        """Guest: once the song is actually playing, line it up with the host (seek / pause)."""
+        tg = getattr(self, "_lt_target", None)
+        cur = self.current()
+        if not (tg and getattr(self, "lt", None) and self.lt_guest and cur and cur.get("id") == tg["id"]):
+            return
+        if s is None or s["pos"] is None or s.get("loading") or s["idle"]:
+            return
+        want = tg["pos"] + (0 if tg["paused"] else time.time() - tg["at"])
+        if abs(s["pos"] - want) > 1.5 and (not self.dur or want < self.dur - 1):
+            self.engine.send("seek", max(0.0, want))
+            self._pos_at = (want, time.time())
+        if bool(s["paused"]) != tg["paused"]:
+            self.engine.send("toggle")
+        self._lt_target = dict(tg, pos=want, at=time.time()) if not tg["paused"] else tg
+        if abs(s["pos"] - want) <= 1.5 and bool(s["paused"]) == tg["paused"]:
+            self._lt_target = None   # in sync: stop correcting until the host sends something new
+
+    def _lt_guest_action(self, t, **kw):
+        """Guest pressed a control: send it to the host instead of doing it locally."""
+        if getattr(self, "lt", None) and self.lt_guest:
+            self.lt.send(t=t, name=self.s.get("display_name"), **kw)
+            self.toast("Sent to the host ✓", 2000)
+            return True
+        return False
+
+    # ------------------------------------------------ Spotify import / sync
+    def import_spotify(self, link=None):
+        link = link or self._ask_text("Paste a Spotify playlist, album or song link\n(open.spotify.com/… → Share → "
+                                      "Copy link). The playlist must be public.", "Import from Spotify")
+        if not link:
+            return
+        sp = spotify_link(link)
+        if not sp:
+            self.toast("That doesn't look like a Spotify link (open.spotify.com/playlist/…)", 6000)
+            return
+        kind, sid = sp
+        self.toast("Reading the Spotify " + kind + "…", 8000)
+
+        def progress(n, total):
+            self.ui.put(("call", lambda: self.toast(f"Finding the songs on YouTube Music… {n}/{total}", 8000)))
+
+        def work():
+            name, songs = spotify_tracks(kind, sid)
+            found = self._match_all(songs, progress)
+            return name, songs, found
+
+        def done(r):
+            name, songs, found = r
+            tracks = [t for t in found if t]
+            if not tracks:
+                self.toast("Couldn't find those songs on YouTube Music", 6000)
+                return
+            missed = len(songs) - len(tracks)
+            note = f" ({missed} not found)" if missed else ""
+            if kind != "track" and self.authed and not getattr(self, "auth_expired", False):
+                self._spotify_to_playlist(kind, sid, name, songs, found, note)
+            else:
+                self.queue = tracks
+                self.play_index(0)
+                self.toast(f"Playing “{short(name, 30)}” from Spotify: {len(tracks)} songs{note}"
+                           + ("" if kind == "track" or self.authed else
+                              ". Connect your account (Settings) to save it as a synced playlist"), 9000)
+        self.task(work, done, fail=lambda m: self.toast(f"Couldn't import from Spotify: {m}", 8000))
+
+    def _match_all(self, songs, progress=None):
+        from concurrent.futures import ThreadPoolExecutor
+        yt = self.yt_anon()
+        found = [None] * len(songs)
+        n = [0]
+        lock = threading.Lock()
+
+        def one(i):
+            found[i] = match_on_youtube(yt, songs[i])
+            with lock:
+                n[0] += 1
+                if progress and (n[0] % 5 == 0 or n[0] == len(songs)):
+                    progress(n[0], len(songs))
+        with ThreadPoolExecutor(6) as ex:
+            list(ex.map(one, range(len(songs))))
+        return found
+
+    def _spotify_to_playlist(self, kind, sid, name, songs, found, note):
+        vids = list(dict.fromkeys(t["id"] for t in found if t))
+
+        def work():
+            pid = self.yt().create_playlist(name[:150], f"Imported from Spotify with Audex (open.spotify.com/{kind}/{sid})",
+                                            privacy_status="PRIVATE", video_ids=vids)
+            if not isinstance(pid, str):
+                raise RuntimeError(str(pid)[:200])
+            return pid
+
+        def done(pid):
+            self._my_pl = None
+            links = self.s.setdefault("spotify_links", {})
+            links[pid] = {"kind": kind, "id": sid, "name": name, "known": [s_["key"] for s_ in songs],
+                          "synced": time.time()}
+            self.save_settings()
+            self._refresh_spotify_ui()
+            self.toast(f"✔ “{short(name, 30)}” is now a YouTube Music playlist with {len(vids)} songs{note}. "
+                       "New songs added on Spotify sync over automatically.", 9000)
+            if self.page == "library":
+                self.refresh_library()
+        self.task(work, done, fail=lambda m: self.auth_failed(m, "save the Spotify playlist") if self.is_auth_error(m)
+                  else self.toast(f"Couldn't save the playlist: {m}", 7000))
+
+    def sync_spotify(self, manual=False):
+        """Add songs that were added on Spotify since the last sync to the linked YouTube Music playlists."""
+        links = dict(self.s.get("spotify_links") or {})
+        if not links or not self.authed:
+            if manual:
+                self.toast("Nothing to sync: import a Spotify playlist first" if not links else
+                           "Connect your YouTube Music account first (Settings)")
+            return
+
+        def work():
+            added = {}
+            for pid, ln in links.items():
+                try:
+                    _, songs = spotify_tracks(ln["kind"], ln["id"])
+                except Exception as e:
+                    log(f"spotify sync: {ln.get('name')}: {e}")
+                    continue
+                known = set(ln.get("known") or [])
+                new = [x for x in songs if x["key"] not in known]
+                if new:
+                    vids = [t["id"] for t in self._match_all(new) if t]
+                    if vids:
+                        self.yt().add_playlist_items(pid, vids, duplicates=False)
+                    added[pid] = len(vids)
+                ln["known"] = list(dict.fromkeys(list(known) + [x["key"] for x in songs]))
+                ln["synced"] = time.time()
+            return added
+
+        def done(added):
+            cur = self.s.setdefault("spotify_links", {})
+            for pid, ln in links.items():
+                if pid in cur:
+                    cur[pid] = ln
+            self.save_settings()
+            self._refresh_spotify_ui()
+            n = sum(added.values())
+            if n:
+                self._my_pl = None
+                self.toast(f"Spotify sync: added {n} new song{'s' if n > 1 else ''}", 6000)
+            elif manual:
+                self.toast("Spotify sync: everything is up to date")
+        self.task(work, done, fail=lambda m: self.auth_failed(m, "sync Spotify playlists") if self.is_auth_error(m)
+                  else (self.toast(f"Spotify sync failed: {m}", 6000) if manual else log(f"spotify sync failed: {m}")))
+
+    def unlink_spotify(self, pid):
+        (self.s.get("spotify_links") or {}).pop(pid, None)
+        self.save_settings()
+        self._refresh_spotify_ui()
+        self.toast("Stopped syncing that playlist (it stays on YouTube Music)")
+
+    def _refresh_spotify_ui(self):
+        box = getattr(self, "sp_box", None)
+        if not box:
+            return
+        try:
+            for w in box.winfo_children():
+                w.destroy()
+            links = self.s.get("spotify_links") or {}
+            if not links:
+                ctk.CTkLabel(box, text="No synced playlists yet.", font=self.f_small, text_color=T["faint"],
+                             anchor="w").pack(fill="x")
+            for pid, ln in links.items():
+                row = ctk.CTkFrame(box, fg_color="transparent")
+                row.pack(fill="x", pady=2)
+                when = time.strftime("%d %b %H:%M", time.localtime(ln.get("synced") or 0))
+                ctk.CTkLabel(row, text=f"♫  {short(ln.get('name'), 40)}", font=self.f_bold, text_color=T["fg"],
+                             anchor="w").pack(side="left")
+                ctk.CTkLabel(row, text=f"   {len(ln.get('known') or [])} songs · synced {when}", font=self.f_small,
+                             text_color=T["dim"], anchor="w").pack(side="left")
+                ctk.CTkButton(row, text="Stop syncing", width=0, height=26, corner_radius=13, font=self.f_small,
+                              fg_color=T["card2"], hover_color=T["hover"], text_color=T["dim"],
+                              command=lambda p=pid: self.unlink_spotify(p)).pack(side="right")
+        except tk.TclError:
+            pass
 
     def remove_from_playlist(self, item):
         c = self.coll
@@ -6766,6 +7772,10 @@ class App:
         self.task(work, done, fail)
 
     def next(self, auto=False):
+        if getattr(self, "lt_guest", False):
+            if not auto:
+                self._lt_guest_action("ctl", do="next")
+            return   # a guest's player follows the host; it never moves on by itself
         if not self.queue:
             return
         if auto and self.sleep_eos:
@@ -6791,12 +7801,16 @@ class App:
             self.engine.send("stop")
 
     def prev(self):
+        if self._lt_guest_action("ctl", do="prev"):
+            return
         if self.pos > 3 or self.index <= 0:
             self.engine.send("seek", 0)
         else:
             self.play_index(self.index - 1)
 
     def toggle(self):
+        if self._lt_guest_action("ctl", do="toggle"):
+            return
         if self.index < 0:
             if self.queue:
                 self.play_index(0)
@@ -6899,7 +7913,7 @@ class App:
             self._awake = want
             keep_awake(want)
 
-    # ------------------------------------------------ Discord "Listening to YTM Lite"
+    # ------------------------------------------------ Discord "Listening to Audex"
     def _rpc_id(self):
         return str(self.s.get("discord_app_id") or DISCORD_APP_ID or "").strip()
 
@@ -6941,7 +7955,7 @@ class App:
                "assets": {"large_image": thumb},
                "buttons": [{"label": "Listen on YouTube Music",
                             "url": f"https://music.youtube.com/watch?v={t['id']}"},
-                           {"label": "Get YTM Lite (free)", "url": GITHUB_URL}],   # max 2 buttons, 32 chars each
+                           {"label": "Get Audex (free)", "url": GITHUB_URL}],   # max 2 buttons, 32 chars each
                "_id": t["id"], "_start": start}
         if album and album.lower() not in (song.lower(), (t.get("title") or "").lower()):
             act["assets"]["large_text"] = clip(album, 128)   # third line: only when it adds something
@@ -7011,6 +8025,7 @@ class App:
         self.later("seek", 220, lambda: self.dur and self.engine.send("seek", float(v)))
 
     def _vol_changed(self, v):
+        self._cf_in = None
         self.s["volume"] = int(v)
         self.engine.send("volume", int(v))
         if self.muted:
@@ -7120,7 +8135,7 @@ class App:
             return
         post = self.ui.put
         menu = pystray.Menu(
-            pystray.MenuItem("Show YTM Lite", lambda i, it: post(("show", None)), default=True),
+            pystray.MenuItem("Show Audex", lambda i, it: post(("show", None)), default=True),
             pystray.MenuItem("Overlay", lambda i, it: post(("call", self.toggle_overlay))),
             pystray.MenuItem("Chill mode", lambda i, it: post(("call", self.toggle_chill))),
             pystray.Menu.SEPARATOR,
@@ -7130,7 +8145,7 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda i, it: post(("call", self.quit))))
         try:
-            self.tray = pystray.Icon("ytmlite", app_icon(64), APP, menu)
+            self.tray = pystray.Icon("audex", app_icon(64), APP, menu)
             threading.Thread(target=self.tray.run, daemon=True).start()
         except Exception:
             log("tray failed\n" + traceback.format_exc())
@@ -7166,7 +8181,145 @@ class App:
         else:
             self.quit()
 
+    # ------------------------------------------------ auto-update
+    def _update_loop(self):
+        if FROZEN and self.s.get("auto_update", True):
+            self.check_update()
+        self.root.after(6 * 3600 * 1000, self._update_loop)
+
+    def _update_text(self):
+        self.update_ready = getattr(self, "update_ready", None)
+        self.latest_build = getattr(self, "latest_build", None)
+        if self.update_ready:
+            return f"Version: build {BUILD}  ·  update ready (build {self.latest_build}): restart to use it"
+        if self.latest_build and self.latest_build > BUILD and FROZEN:
+            return f"Version: build {BUILD}  ·  build {self.latest_build} is out"
+        if not FROZEN:
+            return "Version: running from source"
+        return f"Version: build {BUILD}" + ("  ·  up to date" if self.latest_build else "")
+
+    def _refresh_update_ui(self):
+        try:
+            self.upd_lbl.configure(text=self._update_text())
+            self.upd_btn.configure(text="Restart to update" if self.update_ready else "Check for updates")
+        except (AttributeError, tk.TclError):
+            pass
+
+    def check_update(self, manual=False):
+        if self.update_ready:
+            if manual:
+                self.apply_update(restart=True)
+            return
+
+        def work():
+            r = requests.get(f"{GITHUB_URL}/releases/download/latest/version.txt", timeout=15,
+                             headers={"User-Agent": f"{APP}/{BUILD}"})
+            r.raise_for_status()
+            return int(r.text.strip())
+
+        def done(n):
+            self.latest_build = n
+            self._refresh_update_ui()
+            log(f"update check: this is build {BUILD}, latest is {n}")
+            if n <= BUILD:
+                if manual:
+                    self.toast("You have the latest version of Audex")
+                return
+            if not FROZEN:
+                if manual:
+                    self.toast("A newer version is on GitHub (you're running from source: git pull)", 6000,
+                               action=lambda: webbrowser.open(GITHUB_URL))
+                return
+            self.download_update(n, manual)
+
+        def fail(m):
+            log(f"update check failed: {m}")
+            if manual:
+                self.toast(f"Couldn't check for updates: {m}", 6000)
+        self.task(work, done, fail)
+
+    def download_update(self, n, manual=False):
+        if getattr(self, "_upd_busy", False):
+            return
+        self._upd_busy = True
+        if manual:
+            self.toast(f"Downloading Audex build {n}…", 5000)
+        new = sys.executable + ".new"
+
+        def work():
+            r = requests.get(f"{GITHUB_URL}/releases/download/latest/Audex.exe", timeout=30, stream=True,
+                             headers={"User-Agent": f"{APP}/{BUILD}"})
+            r.raise_for_status()
+            with open(new, "wb") as f:
+                for chunk in r.iter_content(1 << 20):
+                    f.write(chunk)
+            with open(new, "rb") as f:
+                ok = f.read(2) == b"MZ"
+            if not ok or os.path.getsize(new) < 10 * 1024 * 1024:
+                os.remove(new)
+                raise RuntimeError("the download was incomplete")
+            return new
+
+        def done(path):
+            self._upd_busy = False
+            self.update_ready = path
+            self._refresh_update_ui()
+            log(f"update {n} downloaded")
+            self.toast(f"✨ Audex update ready (build {n})  ·  click to restart now, or it installs when you quit",
+                       15000, action=lambda: self.apply_update(restart=True))
+
+        def fail(m):
+            self._upd_busy = False
+            log(f"update download failed: {m}")
+            if manual or "denied" in m.lower() or "permission" in m.lower():
+                self.toast(f"Couldn't download the update ({m}). Click to get it from GitHub", 8000,
+                           action=lambda: webbrowser.open(f"{GITHUB_URL}/releases/latest"))
+        self.task(work, done, fail)
+
+    def apply_update(self, restart=False):
+        """Swap in the downloaded exe. A running exe can't be overwritten on Windows, but it can be renamed."""
+        new, self.update_ready = self.update_ready, None
+        if not new or not os.path.isfile(new):
+            return False
+        cur, old = sys.executable, sys.executable + ".old"
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+            os.replace(cur, old)
+            try:
+                os.replace(new, cur)
+            except OSError:
+                os.replace(old, cur)
+                raise
+        except OSError as e:
+            log(f"update install failed: {e!r}")
+            self.toast(f"Couldn't install the update: {e}", 7000)
+            return False
+        log("update installed")
+        if restart:
+            env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+            env.pop("_MEIPASS2", None)
+            try:
+                subprocess.Popen([cur, "--after-update"], env=env, close_fds=True,
+                                 creationflags=(0x00000008 | 0x00000200) if IS_WIN else 0)   # detached
+            except OSError as e:
+                log(f"restart after update failed: {e!r}")
+            self.quit()
+        return True
+
     def quit(self):
+        try:
+            self._flush_play()
+        except Exception:
+            pass
+        if getattr(self, "lt", None):
+            try:
+                self.lt.send(t="end" if self.lt_host else "bye")
+                time.sleep(0.6)
+            except Exception:
+                pass
+        if getattr(self, "update_ready", None):
+            self.apply_update(restart=False)   # a downloaded update installs on the way out
         self.save_settings(True)
         keep_awake(False)
         if self.rpc:
@@ -7214,7 +8367,7 @@ class App:
                         log(f"playback failed ({self._fails} in a row): {why or 'unknown'}")
                         if self._fails >= 3:
                             self._fails = 0
-                            self.toast("Playback keeps failing. " + (why or "Details are in ytm_lite.log and "
+                            self.toast("Playback keeps failing. " + (why or "Details are in audex.log and "
                                        "mpv.log in the data folder (Settings → App)."), 12000)
                             continue
                         self.toast((why + "  Skipping…") if why else "Couldn't play that one, skipping", 6000)
@@ -7237,7 +8390,122 @@ class App:
         except tk.TclError:
             pass
 
+    # ------------------------------------------------ crossfade
+    def _cf_next_index(self):
+        """Which song plays after this one, or None if that isn't known yet / shouldn't crossfade."""
+        if not self.queue or self.s["repeat"] == "one" or self.sleep_eos or getattr(self, "lt_guest", False):
+            return None
+        if self.s["shuffle"] and len(self.queue) > 1:
+            return self._upcoming()[0]
+        if self.index + 1 < len(self.queue):
+            return self.index + 1
+        if self.s["repeat"] == "all":
+            return 0
+        if self.s["autoplay"]:
+            self._fetch_radio()   # the radio arrives before the fade starts, most of the time
+        return None
+
+    def _cf_tick(self, s):
+        """Called with every status update: get the crossfade ready ~7 s before it starts, then start it."""
+        cf = float(self.s.get("crossfade") or 0)
+        g = getattr(self, "_ghost", None)
+        if g and g.dead and not g.started.is_set():
+            self._ghost = g = None
+        if cf <= 0 or s["paused"] or s["idle"] or s.get("buffering") or s["pos"] is None or not self.dur:
+            if g and not g.started.is_set():
+                g.stop()
+                self._ghost = None
+            return
+        cur = self.current()
+        if not cur or self.dur < max(30, cf * 3):
+            return
+        at = self.dur - cf
+        pos = s["pos"]
+        if g and not g.started.is_set():
+            if g.vid != cur["id"] or pos > at + 0.5 or pos < at - 12:   # skipped / seeked away
+                g.stop()
+                self._ghost = None
+            return
+        if g or not (at - 7 <= pos < at - 2) or getattr(self, "_cf_done", None) == (cur["id"], self.index):
+            return
+        nxt = self._cf_next_index()
+        res = self.resolver.get(cur["id"])
+        if nxt is None or not res:
+            return
+        if not self.resolver.get(self.queue[nxt]["id"]):
+            self.resolver.resolve(self.queue[nxt]["id"], prio=1)
+            return
+        self._cf_done = (cur["id"], self.index)
+        vol = 0 if self.muted else self.s["volume"]
+        g = self._ghost = Ghost(res[0], res[1], at, vol, cf, af_chain(self.s, viz=False))
+        g.vid = cur["id"]
+        g.start()
+        log(f"crossfade: ready for {cur['id']} at {at:.1f}s ({cf:.0f}s fade)")
+        self._cf_wait(g, cur["id"], at)
+
+    def _cf_wait(self, g, vid, at):
+        """Hand over at the exact moment the main player reaches `at` (its position is extrapolated between
+        status updates)."""
+        if g is not getattr(self, "_ghost", None) or g.dead:
+            return
+        cur = self.current()
+        if not cur or cur["id"] != vid:
+            g.stop()
+            return
+        p0, t0 = self._pos_at
+        pos = p0 + (time.time() - t0) if self._clock_runs else p0
+        left = at - pos
+        if left > 0.06:
+            self.root.after(max(10, min(250, int((left - 0.03) * 1000))), lambda: self._cf_wait(g, vid, at))
+            return
+        if not g.ready.is_set() or not self._clock_runs:
+            log("crossfade: helper not ready in time, the song ends normally")
+            g.stop()
+            self._ghost = None
+            return
+        g.go()
+        self._ghost = None
+        self._cf_in = time.time()
+        self._cf_t0 = None
+        self.engine.send("volume", 0)
+        self.next(auto=True)
+        self._cf_ramp()
+
+    def _cf_ramp(self):
+        """Fade the next song in on the main player, timed by its own position (so a slow start is fine)."""
+        if not getattr(self, "_cf_in", None):
+            return
+        cf = float(self.s.get("crossfade") or 0) or 1
+        target = 0 if self.muted else self.s["volume"]
+        # timed from when the next song really started (set in _status), not from stale updates of the old one
+        pos = (time.time() - self._cf_t0) if getattr(self, "_cf_t0", None) else 0
+        if time.time() - self._cf_in > cf + 20 or pos >= cf:
+            self._cf_in = None
+            self.engine.send("volume", target)
+            return
+        self.engine.send("volume", round(target * math.sin(min(1.0, max(0.0, pos / cf)) * math.pi / 2), 1))
+        self.root.after(60, self._cf_ramp)
+
     def _status(self, s):
+        now = time.time()
+        last, self._lst_t = getattr(self, "_lst_t", None), now
+        if last and s["pos"] is not None and not (s["paused"] or s["idle"] or s.get("buffering")):
+            self._listen_acc = getattr(self, "_listen_acc", 0.0) + min(2.0, now - last)
+        if getattr(self, "_cf_in", None) and not getattr(self, "_cf_t0", None) and s["pos"] is not None \
+                and s["pos"] < 3 and not s["idle"] and not s.get("loading") and time.time() - self._cf_in > 0.15:
+            self._cf_t0 = time.time() - s["pos"]
+        try:
+            self._cf_tick(s)
+        except Exception:
+            log("crossfade error\n" + traceback.format_exc())
+        if getattr(self, "lt", None):
+            try:
+                if self.lt_host:
+                    self.root.after(50, self._lt_broadcast)
+                else:
+                    self._lt_follow(s)
+            except Exception:
+                log("together error\n" + traceback.format_exc())
         self.pos = s["pos"] or 0
         if s["pos"] is not None and not s["idle"]:
             self._fails = 0
@@ -7280,7 +8548,7 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
             "panel_on": False, "lyr_offsets": {}, "overlay_size": "Medium", "overlay_w": None,
             "overlay_h": None,
-            "discord_rpc": True, "discord_app_id": "", "download_dir": None,
+            "discord_rpc": True, "discord_app_id": "", "download_dir": None, "crossfade": 6, "karaoke": False, "auto_update": True,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
 
@@ -7508,7 +8776,7 @@ def make_root(theme):
     if IS_WIN:
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ytmlite.player")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("audex.player")
         except Exception:
             pass
     apply_theme_globals(theme)
@@ -7569,6 +8837,14 @@ def selftest():
         bad = r.returncode != 0 or "rror" in out or "Disabling filter" in out
         log(f"sound chain render: {'FAIL' if bad else 'OK'} rc={r.returncode} {out.strip()[:400]}")
         ok = ok and not bad
+        r = subprocess.run([find_exe("mpv"), "--no-config", "--ao=null", "--no-video", "--msg-level=all=warn",
+                            f"--af={af_chain(dict(cfg, karaoke=True))}", "av://lavfi:sine=frequency=440:duration=1"],
+                           capture_output=True, text=True, timeout=60,
+                           creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+        out = (r.stdout + r.stderr)
+        bad = r.returncode != 0 or "Disabling filter" in out or "rror" in out
+        log(f"karaoke chain render: {'FAIL' if bad else 'OK'} {out.strip()[:300]}")
+        ok = ok and not bad
         tmpd = tempfile.mkdtemp()
         out = os.path.join(tmpd, "t.mp3")
         err = encode_mp3("av://lavfi:sine=frequency=440:duration=3", out)
@@ -7608,6 +8884,36 @@ def selftest():
             log(f"stream lookup {k + 1}: {time.time() - t0:.2f}s (built-in={'yes' if rs.lib else 'no'})")
     except Exception:
         log("home/lyrics: FAIL\n" + traceback.format_exc())
+    try:
+        name, songs = spotify_tracks("album", "4m2880jivSbbyEGAKfITCa")
+        log(f"spotify: OK {name!r}, {len(songs)} songs, first {songs[0]}")
+        found = [match_on_youtube(YTMusic(), x) for x in songs[:4]]
+        log("spotify -> youtube: " + "; ".join(f"{a['title']} => {b['title'] + ' / ' + b['artist'] if b else 'NONE'}"
+                                               for a, b in zip(songs, found)))
+        name, songs = spotify_tracks("playlist", "37i9dQZF1DXcBWIGoYBM5M")
+        log(f"spotify playlist: OK {name!r}, {len(songs)} songs")
+    except Exception:
+        log("spotify: FAIL\n" + traceback.format_exc())
+    try:
+        got = threading.Event()
+        code = new_room_code()
+        a = Room(code, lambda m: None)
+        b = Room(code, lambda m: m.get("t") == "ping" and got.set())
+        a.connected.wait(15)
+        b.connected.wait(15)
+        t0 = time.time()
+        a.send(t="ping")
+        got.wait(15)
+        log(f"listen together relay: {'OK %.2fs' % (time.time() - t0) if got.is_set() else 'FAIL (no message)'}")
+        a.close()
+        b.close()
+    except Exception:
+        log("listen together relay: FAIL\n" + traceback.format_exc())
+    try:
+        r = requests.get(f"{GITHUB_URL}/releases/download/latest/version.txt", timeout=15)
+        log(f"update check: HTTP {r.status_code} {r.text.strip()[:20]!r} (this build {BUILD})")
+    except Exception as e:
+        log(f"update check: FAIL {e!r}")
     log(f"selftest: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
@@ -7656,6 +8962,21 @@ def screenshot_tour(outdir):
         if app.overlay:
             shot(name, app.overlay.win)
 
+    def demo_plays():
+        """A month of made-up listening to the songs in the queue, so the Wrapped page has something to show."""
+        rnd = random.Random(7)
+        songs = [t for t in app.queue if t.get("id")][:12]
+        if not songs:
+            return
+        weights = [12, 9, 8, 6, 5, 4, 3, 3, 2, 2, 1, 1][:len(songs)]
+        now = time.time()
+        with open(PLAYS_FILE, "w", encoding="utf-8") as f:
+            for _ in range(260):
+                t = rnd.choices(songs, weights)[0]
+                f.write(json.dumps({"t": int(now - rnd.random() * 86400 * min(25, time.localtime().tm_mday - 1 or 1)),
+                                    "s": rnd.randint(120, 260), "id": t["id"], "title": t.get("title"),
+                                    "artist": t.get("artist"), "thumb": t.get("thumb")}) + "\n")
+
     steps = [
         (9000, lambda: shot("home")),
         (100, lambda: (app.show("search"), app.search_entry.insert(0, "daft punk"), app.do_search())),
@@ -7687,6 +9008,12 @@ def screenshot_tour(outdir):
         (100, app.toggle_chill),
         (100, lambda: (app.show("eq"), app.apply_preset("Bass Boost+"))),
         (2000, lambda: shot("equalizer")),
+        (100, demo_plays),
+        (100, lambda: app.show("wrapped")),
+        (7000, lambda: (shot("wrapped"), app._wr_card and app._wr_card.save(os.path.join(outdir, "wrapped-card.png")))),
+        (100, lambda: (app.set_karaoke(True), app.show("lyrics"))),
+        (2500, lambda: shot("karaoke")),
+        (100, lambda: app.set_karaoke(False)),
         (100, lambda: app.show("settings")),
         (1500, lambda: shot("settings")),
         (100, app.toggle_overlay),
@@ -7751,6 +9078,19 @@ def main():
         unpack_tools()
         sys.exit(screenshot_tour(sys.argv[sys.argv.index("--screenshots") + 1]))
     lock = single_instance()
+    if "--after-update" in sys.argv:
+        # the old copy is still closing: wait for it to let go of the single-instance port
+        for _ in range(50):
+            if hasattr(lock, "accept"):
+                break
+            time.sleep(0.2)
+            lock = single_instance()
+        log(f"started after an update (build {BUILD})")
+    if FROZEN:
+        try:
+            os.remove(sys.executable + ".old")
+        except OSError:
+            pass
     if lock is None:
         log("already running; asked the other window to show itself")
         return
