@@ -1065,6 +1065,46 @@ class _QuietLog:
         log("yt-dlp: " + str(msg)[-300:])
 
 
+def sound_end(url, ua, dur):
+    """Where a song's sound really ends: the start of its fade-out tail / closing silence (None = at the end).
+    Scans the last 30 s with ffmpeg's silencedetect inside mpv, as fast as it can (about a second)."""
+    mpv = find_exe("mpv")
+    if not mpv or not dur:
+        return None
+    logf = os.path.join(tempfile.gettempdir(), f"audex-tail-{os.getpid()}-{threading.get_ident()}.log")
+    try:
+        r = subprocess.run([mpv, "--no-config", "--ao=null", "--ao-null-untimed", "--no-video", "--ytdl=no",
+                            "--audio-display=no", f"--start={max(0.0, dur - 30):.1f}", f"--log-file={logf}",
+                            "--af=lavfi=[silencedetect=n=-32dB:d=0.6]", "--msg-level=all=no,ffmpeg=v",
+                            "--terminal=yes"] + ([f"--user-agent={ua}"] if ua else []) + [url],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25,
+                           creationflags=subprocess.CREATE_NO_WINDOW if IS_WIN else 0)
+        text = r.stdout + r.stderr
+        try:
+            with open(logf, encoding="utf-8", errors="replace") as f:
+                text += f.read()
+        except OSError:
+            pass
+    except Exception as e:
+        log(f"crossfade: couldn't scan the song's ending: {e!r}")
+        return None
+    finally:
+        try:
+            os.remove(logf)
+        except OSError:
+            pass
+    end = None
+    for m in re.finditer(r"silence_(start|end): (-?[\d.]+)", text):
+        t = float(m.group(2))
+        if m.group(1) == "start":
+            end = t
+        elif t < dur - 0.8:   # the quiet part ended: the music came back, so that wasn't the ending
+            end = None
+    if end is not None and dur - 25 <= end < dur - 0.3:
+        return end
+    return None
+
+
 class Ghost(threading.Thread):
     """Crossfade helper: a second mpv that takes over the *end* of the song that's finishing and fades it out,
     while the main player starts the next song. It loads the stream paused exactly at the hand-over point,
@@ -8419,10 +8459,24 @@ class App:
         cur = self.current()
         if not cur or self.dur < max(30, cf * 3):
             return
-        at = self.dur - cf
         pos = s["pos"]
+        ends = self.__dict__.setdefault("_cf_ends", {})
+        if cur["id"] not in ends and pos >= self.dur - 60:
+            ends[cur["id"]] = None   # scanning
+            res = self.resolver.get(cur["id"])
+            if res:
+                vid, dur = cur["id"], self.dur
+
+                def scan():
+                    e = sound_end(res[0], res[1], dur)
+                    ends[vid] = e
+                    log(f"crossfade: {vid} sound ends at {e:.1f}s of {dur:.1f}s" if e else
+                        f"crossfade: {vid} plays to the end ({dur:.1f}s)")
+                threading.Thread(target=scan, daemon=True).start()
+        end = ends.get(cur["id"]) or self.dur
+        at = max(pos + 2.5, end - cf) if g is None and end < self.dur else end - cf
         if g and not g.started.is_set():
-            if g.vid != cur["id"] or pos > at + 0.5 or pos < at - 12:   # skipped / seeked away
+            if g.vid != cur["id"] or pos > g.at + 0.5 or pos < g.at - 12:   # skipped / seeked away
                 g.stop()
                 self._ghost = None
             return
@@ -8475,7 +8529,7 @@ class App:
         """Fade the next song in on the main player, timed by its own position (so a slow start is fine)."""
         if not getattr(self, "_cf_in", None):
             return
-        cf = float(self.s.get("crossfade") or 0) or 1
+        cf = (float(self.s.get("crossfade") or 0) or 1) * 0.6   # the next song comes up quicker than the old one goes
         target = 0 if self.muted else self.s["volume"]
         # timed from when the next song really started (set in _status), not from stale updates of the old one
         pos = (time.time() - self._cf_t0) if getattr(self, "_cf_t0", None) else 0
