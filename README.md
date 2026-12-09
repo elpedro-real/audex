@@ -106,6 +106,7 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 - **Tray menu in Audex style**: right-clicking the Audex icon in the Windows taskbar opens the same rounded, themed menu, with Play or Pause depending on what's playing.
 - **Menus close properly**: a click anywhere else in Audex, scrolling, Esc or moving the window closes an open menu (they could get stuck open until you clicked another program).
 - The top-bar buttons no longer cover the search box after you change the theme on a smaller window.
+- **Smooth start**: a small Audex card shows while the app starts, and the window fades in once it's fully drawn (also when you reopen it from the tray) instead of popping up half-painted.
 - **Version numbers**: Audex now shows versions like **v1.0** (Settings → App, update messages and GitHub releases) instead of build numbers. This release is v1.0.
 - **New layout: Flow** (Settings → Look → Layout). Navigation moves into a glowing capsule in the top bar, where the open page shows its name and the others show their names when you point at them. Pages use the full width, and the player floats as a dock at the bottom. Every theme works with both Flow and Classic, and you can switch back any time.
 - **Settings, reorganised**: every section is its own card with an icon, and every setting sits on its own line with a short explanation and its switch or button on the right. The sections are Theme, Account, Playback, Overlay & visuals, Chill mode & sleep, Downloads, Spotify sync and App.

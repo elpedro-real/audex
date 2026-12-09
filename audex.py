@@ -8962,7 +8962,36 @@ class App:
             except Exception:
                 pass
 
+    def reveal(self, first=False, delay=140):
+        """Fade the window in once it has been drawn (no half-painted white boxes while pages render)."""
+        r = self.root
+
+        def step(k=0):
+            try:
+                r.attributes("-alpha", min(1.0, k / 6))
+            except tk.TclError:
+                return
+            if k < 6:
+                r.after(16, lambda: step(k + 1))
+            elif first:
+                try:   # the "Starting…" card Windows shows while the exe unpacks
+                    import pyi_splash
+                    pyi_splash.close()
+                except Exception:
+                    pass
+        try:
+            r.update_idletasks()
+        except tk.TclError:
+            return
+        r.after(delay, step)
+
     def show_window(self):
+        try:
+            hidden = self.root.state() in ("withdrawn", "iconic")
+            if hidden:
+                self.root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            hidden = False
         self.root.deiconify()
         self.root.state("zoomed" if getattr(self, "_was_zoomed", False) and sys.platform.startswith("win")
                         else "normal")
@@ -8972,6 +9001,8 @@ class App:
         self.root.focus_force()
         self._update_anim()
         self._update_lyr()
+        if hidden:
+            self.reveal()
 
     def on_close(self):
         if self.tray and self.s["close_to_tray"]:
@@ -9601,7 +9632,7 @@ def update_bundled_ytdlp():
     threading.Thread(target=run, daemon=True).start()
 
 
-def make_root(theme):
+def make_root(theme, hidden=False):
     if IS_WIN:
         try:
             import ctypes
@@ -9610,6 +9641,11 @@ def make_root(theme):
             pass
     apply_theme_globals(theme)
     root = ctk.CTk()
+    if hidden:   # see-through until the first frame is drawn (App.reveal), so it never opens half-painted
+        try:
+            root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
     global HEAD
     try:
         import tkinter.font as tkfont
@@ -9937,8 +9973,10 @@ def main():
         unpack_tools()
         update_bundled_ytdlp()
         settings = load_settings()
-        root = make_root(settings["theme"])
+        root = make_root(settings["theme"], hidden=True)
         app = App(root, settings)
+        root.after(200, lambda: app.reveal(first=True))
+        root.after(4000, lambda: root.attributes("-alpha", 1.0))   # never stay invisible, whatever happens
         if hasattr(lock, "accept"):
             listen_for_show(lock, app)
         log("window open")
@@ -9948,6 +9986,11 @@ def main():
     except Exception:
         err = traceback.format_exc()
         log("CRASH:\n" + err)
+        try:
+            import pyi_splash   # don't leave the "Starting…" card up behind the error
+            pyi_splash.close()
+        except Exception:
+            pass
         try:
             from tkinter import messagebox
             r = tk.Tk()

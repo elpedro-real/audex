@@ -133,7 +133,7 @@ VSVersionInfo(
 Set-Content -NoNewline -Encoding ASCII ".pack\build.txt" "$n"
 & $vpy -m PyInstaller audex.py `
     --name "Audex" --onefile --windowed --noconfirm --clean `
-    --icon icon.ico --noupx --version-file ".pack\version.txt" `
+    --icon icon.ico --noupx --version-file ".pack\version.txt" --splash splash.png `
     --add-data "$toolsZip;." --add-data ".pack\build.txt;." `
     --collect-data ytmusicapi --collect-data customtkinter `
     --hidden-import pystray._win32 --hidden-import PIL.ImageGrab --hidden-import yt_dlp `
