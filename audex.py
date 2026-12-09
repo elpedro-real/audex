@@ -498,6 +498,18 @@ def _build_number():
 
 
 BUILD = _build_number()
+VERSION_START = 59   # the build that became v1.0; later builds count up from it (v1.1, v1.2…)
+
+
+def version_name(build):
+    """What people see: v1.0, v1.1… (the release's version.txt stays the plain build number, so older copies
+    still find their updates)."""
+    if not build:
+        return "dev"
+    return f"v1.{build - VERSION_START}" if build >= VERSION_START else f"v0.{build}"
+
+
+VERSION = version_name(BUILD)
 GITHUB_URL = "https://github.com/" + GITHUB_REPO
 DISCORD = "pedrosalt"
 # Discord Rich Presence ("Listening to Audex"): the Application ID from discord.com/developers/applications.
@@ -8990,12 +9002,12 @@ class App:
         self.update_ready = getattr(self, "update_ready", None)
         self.latest_build = getattr(self, "latest_build", None)
         if self.update_ready:
-            return f"Build {BUILD}  ·  update ready (build {self.latest_build}): restart to use it"
+            return f"Audex {VERSION}  ·  {version_name(self.latest_build)} is ready: restart to use it"
         if self.latest_build and self.latest_build > BUILD and FROZEN:
-            return f"Build {BUILD}  ·  build {self.latest_build} is out"
+            return f"Audex {VERSION}  ·  {version_name(self.latest_build)} is out"
         if not FROZEN:
             return "Running from source"
-        return f"Build {BUILD}" + ("  ·  up to date" if self.latest_build else "")
+        return f"Audex {VERSION}" + ("  ·  up to date" if self.latest_build else "")
 
     def _refresh_update_ui(self):
         try:
@@ -9022,7 +9034,7 @@ class App:
             log(f"update check: this is build {BUILD}, latest is {n}")
             if n <= BUILD:
                 if manual:
-                    self.toast("You have the latest version of Audex")
+                    self.toast(f"You have the latest version: Audex {VERSION}")
                 return
             if not FROZEN:
                 if manual:
@@ -9042,7 +9054,7 @@ class App:
             return
         self._upd_busy = True
         if manual:
-            self.toast(f"Downloading Audex build {n}…", 5000)
+            self.toast(f"Downloading Audex {version_name(n)}…", 5000)
         new = sys.executable + ".new"
 
         def work():
@@ -9064,7 +9076,7 @@ class App:
             self.update_ready = path
             self._refresh_update_ui()
             log(f"update {n} downloaded")
-            self.toast(f"✨ Audex update ready (build {n})  ·  click to restart now, or it installs when you quit",
+            self.toast(f"✨ Audex {version_name(n)} is ready  ·  click to restart now, or it installs when you quit",
                        15000, action=lambda: self.apply_update(restart=True))
 
         def fail(m):

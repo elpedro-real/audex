@@ -71,8 +71,10 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           cp "dist/Audex.exe" Audex.exe
-          git rev-list --count HEAD > version.txt
+          n=$(git rev-list --count HEAD)
+          echo "$n" > version.txt   # plain number: what installed copies compare against
+          v="v1.$((n - 59))"         # what people see (keep in step with VERSION_START in audex.py)
           gh release create latest Audex.exe version.txt \
-            --title "Audex (latest build)" \
+            --title "Audex $v" \
             --notes "Download **Audex.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Built from ${GITHUB_SHA::7}." \
             --target "$GITHUB_SHA"
