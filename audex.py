@@ -4737,7 +4737,7 @@ class App:
                     d.configure(wraplength=min(560, room))
             except tk.TclError:
                 pass
-        row.bind("<Configure>", lambda e: fit(), add="+")
+        row.bind("<Configure>", lambda e=None: fit(), add="+")   # CustomTkinter may call it without an event
         return d if desc_ref else ctl
 
     def set_note(self, card, text):
@@ -4870,7 +4870,7 @@ class App:
         self.btn_chill.pack(side="left", padx=(0, 8))
         self.btn_ov = top_pill("Overlay", "overlay", self.toggle_overlay)
         self._tb_wide = None   # new buttons after a theme change: fit them again
-        tb.bind("<Configure>", lambda e: self.root.after_idle(self._fit_topbar), add="+")
+        tb.bind("<Configure>", lambda e=None: self.root.after_idle(self._fit_topbar), add="+")
         self.btn_ov.pack(side="left", padx=(0, 8))
         self.btn_panel = self.icon_btn(right, "panel", self.toggle_panel, size=18, box=36,
                                        color=T["accent"] if self.s["panel_on"] else T["dim"])
@@ -6622,7 +6622,7 @@ class App:
         mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.38)
         self.pl_mid = mid
         self._mid_spot = None
-        p.bind("<Configure>", lambda e: self.root.after_idle(self._fit_player_left), add="+")
+        p.bind("<Configure>", lambda e=None: self.root.after_idle(self._fit_player_left), add="+")
         ctl = self.pl_ctl = ctk.CTkFrame(mid, fg_color="transparent")
         ctl.pack()
         self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=17, box=34)
@@ -7815,7 +7815,7 @@ class App:
         self.wr_seg.pack(anchor="w", pady=(12, 10))
         self.wr_img = ctk.CTkLabel(f, text="", font=self.f_body, text_color=T["dim"])
         self.wr_img.pack(fill="both", expand=True)
-        self.wr_img.bind("<Configure>", lambda e: self.later("wr-fit", 120, self._fit_wrapped))
+        self.wr_img.bind("<Configure>", lambda e=None: self.later("wr-fit", 120, self._fit_wrapped))
         self._wr_period = "month"
         self._wr_card = None
 
