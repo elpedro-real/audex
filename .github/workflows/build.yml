@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write      # needed to publish the release
 
+concurrency:           # one build at a time, in order, so releases never overlap
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
@@ -69,12 +73,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete latest --yes --cleanup-tag || true
           cp "dist/Audex.exe" Audex.exe
           n=$(git rev-list --count HEAD)
           echo "$n" > version.txt   # plain number: what installed copies compare against
           v="v1.$((n - 59))"         # what people see (keep in step with VERSION_START in audex.py)
-          gh release create latest Audex.exe version.txt \
-            --title "Audex $v" \
-            --notes "Download **Audex.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Built from ${GITHUB_SHA::7}." \
-            --target "$GITHUB_SHA"
+          notes="Download **Audex.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Audex $v, built from ${GITHUB_SHA::7}."
+          if gh release view latest >/dev/null 2>&1; then
+            # update in place: there is never a moment without a release, and version.txt goes up last so
+            # installed copies only see the new version once its exe is there
+            gh release upload latest Audex.exe --clobber
+            gh release upload latest version.txt --clobber
+            gh release edit latest --title "Audex $v" --notes "$notes"
+          else
+            gh release create latest Audex.exe version.txt --title "Audex $v" --notes "$notes" --target "$GITHUB_SHA"
+          fi
