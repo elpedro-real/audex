@@ -6510,12 +6510,14 @@ class App:
             self.root.clipboard_append(DISCORD)
             self.toast("Discord name copied: " + DISCORD)
         for text, cmd in (("Discord  ·  " + DISCORD, copy_discord),
-                          ("GitHub  ·  Download latest", lambda: webbrowser.open(GITHUB_URL + "/releases/latest"))):
+                          ("GitHub  ·  " + GITHUB_REPO, lambda: webbrowser.open(GITHUB_URL))):
             ctk.CTkButton(links, text=text, command=cmd, height=34, width=0, corner_radius=17, border_width=1,
                           border_color=T["line"], fg_color=T["side"], hover_color=T["hover"], text_color=T["fg"],
                           font=self.f_bold).pack(side="left", padx=5)
-        ctk.CTkLabel(foot, text=GITHUB_URL.replace("https://", ""), font=self.f_small, text_color=T["faint"],
-                     cursor="hand2").pack(pady=(10, 0))
+        gl = ctk.CTkLabel(foot, text=GITHUB_URL.replace("https://", ""), font=self.f_small, text_color=T["faint"],
+                          cursor="hand2")
+        gl.pack(pady=(10, 0))
+        gl.bind("<Button-1>", lambda e: webbrowser.open(GITHUB_URL))
 
     def _draw_theme_grid(self):
         tc, sc = self.theme_canvas, self.sc
