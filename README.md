@@ -98,6 +98,9 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 - **Spotify sync**: *Import from Spotify* (Library, Settings, or just paste a Spotify link into search). Audex finds every song on YouTube Music; with your account connected it becomes a real YouTube Music playlist, and new songs on the Spotify playlist sync over each time Audex starts.
 - **Automatic updates**: Audex checks for new versions, downloads them in the background and installs them when you restart (Settings → App).
 - **New right-click menus**: rounded, themed menus with an icon on every item, a hover highlight, keyboard control (↑ ↓ Enter Esc) and red for things like *Delete*. They replace the plain Windows menus everywhere.
+- **Cleaner pop-ups everywhere**: messages at the bottom are smooth rounded bubbles (no more dark corners), questions like *New playlist* or *Delete playlist?* open in Audex's own style instead of plain Windows boxes, and the dropdowns (EQ preset, chill-mode timer) open Audex menus with a ✓ on the current choice.
+- **Menus close properly**: a click anywhere else in Audex, scrolling, Esc or moving the window closes an open menu (they could get stuck open until you clicked another program).
+- The top-bar buttons no longer cover the search box after you change the theme on a smaller window.
 - **Fixes**: the selected option in switches like *Crossfade* is readable in every theme (it was invisible in light themes); the player bar no longer hides the repeat button on small windows; long messages wrap instead of running off the window; muting during a crossfade no longer leaves the next song silent after you unmute; crossfade stays out of the sleep timer's fade; karaoke turns itself off for mono songs (where it would remove nearly everything) and back on for the next one; Wrapped loads faster when you switch between periods.
 
 ### 8 December 2026

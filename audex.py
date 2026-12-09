@@ -335,6 +335,10 @@ def draw_icon(name, color, size=24, scale=2):
         d.ellipse(box(.12, .18, .52, .56), fill=c)
         d.ellipse(box(.48, .18, .88, .56), fill=c)
         d.polygon([P(.14, .44), P(.86, .44), P(.5, .86)], fill=c)
+    elif name == "check":
+        d.line([P(.2, .52), P(.42, .74), P(.82, .28)], fill=c, width=w, joint="curve")
+    elif name == "down":
+        d.line([P(.26, .4), P(.5, .64), P(.74, .4)], fill=c, width=w, joint="curve")
     elif name == "close":
         d.line([P(.25, .25), P(.75, .75)], fill=c, width=w)
         d.line([P(.25, .75), P(.75, .25)], fill=c, width=w)
@@ -1127,15 +1131,64 @@ def _menu_icon(label):
     return None
 
 
+def popup_key():
+    """A colour one step off the page background: made see-through on Windows so rounded pop-ups have clean
+    corners (and on other systems it blends in with the window behind)."""
+    br, bg_, bb = rgb(T["bg"])
+    return "#%02x%02x%02x" % (br, bg_, bb + 1 if bb < 255 else bb - 1)
+
+
+def round_card(W, H, r, fill, line, key):
+    """Anti-aliased rounded rectangle image (drawn 3x and scaled down)."""
+    S = 3
+    im = Image.new("RGBA", (W * S, H * S), key if key else (0, 0, 0, 0))
+    ImageDraw.Draw(im).rounded_rectangle([0, 0, W * S - 1, H * S - 1], radius=r * S, fill=fill,
+                                         outline=line, width=S if line else 0)
+    return im.resize((W, H), Image.LANCZOS)
+
+
+def popup_window(root, topmost=True):
+    """A borderless window for menus, toasts and dialogs, with see-through corners."""
+    key = popup_key()
+    w = tk.Toplevel(root)
+    w.withdraw()
+    w.overrideredirect(True)
+    w.configure(bg=key)
+    try:
+        if topmost:
+            w.attributes("-topmost", True)
+        else:
+            w.transient(root)
+        if IS_WIN:
+            w.attributes("-transparentcolor", key)
+            w.attributes("-alpha", 0.0)
+    except tk.TclError:
+        pass
+    return w, key
+
+
+def fade_in(w, k=0):
+    if not IS_WIN:
+        return
+    try:
+        w.attributes("-alpha", min(1.0, 0.25 + k * 0.25))
+        if k < 3:
+            w.after(16, lambda: fade_in(w, k + 1))
+    except tk.TclError:
+        pass
+
+
 class PopMenu:
     """Right-click menu in Audex's own style: a rounded card with icons and a soft hover highlight
     (replaces the plain system menu). Esc, a click elsewhere or switching windows closes it."""
     current = None
 
-    def __init__(self, app, entries, x, y):
+    def __init__(self, app, entries, x, y, checked=None, icons=True, min_width=190):
         if PopMenu.current:
             PopMenu.current.close()
         PopMenu.current = self
+        self.checked, self.use_icons = checked, icons
+        PopMenu._install(app.root)
         self.app, root, sc = app, app.root, app.sc
         self.entries = [(lb, fn) for lb, fn in entries]
         while self.entries and self.entries[-1][0] == "-":
@@ -1143,9 +1196,10 @@ class PopMenu:
         f = tkfont.Font(family=FONT, size=-int(13 * sc))
         self.font = f
         rh, sh, pad, ic = int(34 * sc), int(11 * sc), int(6 * sc), int(16 * sc)
-        tx = pad + int(14 * sc) + ic + int(12 * sc)
-        W = max([f.measure(lb) for lb, _ in self.entries if lb != "-"] + [80]) + tx + int(26 * sc)
-        W = max(W, int(190 * sc))
+        tx = pad + int(14 * sc) + ((ic + int(12 * sc)) if icons else 0)
+        W = max([f.measure(lb) for lb, _ in self.entries if lb != "-"] + [80]) + tx + int(26 * sc) + \
+            (ic + int(10 * sc) if checked is not None else 0)
+        W = max(W, int(min_width * sc))
         self.rows, yy = [], pad
         for lb, fn in self.entries:
             if lb == "-":
@@ -1156,25 +1210,9 @@ class PopMenu:
                 yy += rh
         H = yy + pad
         self.W, self.H, self.rh, self.pad = W, H, rh, pad
-        w = self.win = tk.Toplevel(root)
-        w.withdraw()
-        w.overrideredirect(True)
-        try:
-            w.attributes("-topmost", True)
-        except tk.TclError:
-            pass
-        # corners: a colour one step off the page background is made see-through, so the anti-aliased
-        # edge blends into what's behind the menu instead of leaving a dark fringe on light themes
-        br, bgn, bb = rgb(T["bg"])
-        key = "#%02x%02x%02x" % (br, bgn, bb + 1 if bb < 255 else bb - 1)
+        w, key = popup_window(root)
+        self.win = w
         bgc = key
-        w.configure(bg=bgc)
-        if IS_WIN:
-            try:
-                w.attributes("-transparentcolor", key)
-                w.attributes("-alpha", 0.0)
-            except tk.TclError:
-                pass
         c = self.c = tk.Canvas(w, width=W, height=H, bg=bgc, highlightthickness=0, bd=0, cursor="hand2")
         c.pack()
         r = int(12 * sc)
@@ -1192,7 +1230,12 @@ class PopMenu:
                 continue
             danger = lb.lower().startswith(("delete", "end the session"))
             col = "#ff5c6c" if danger else T["fg"]
-            name = _menu_icon(lb)
+            name = _menu_icon(lb) if self.use_icons else None
+            if self.checked is not None and lb == self.checked:
+                col = T["accent"]
+                im = ImageTk.PhotoImage(draw_icon("check", T["accent"], ic, scale=1))
+                self._icons.append(im)
+                c.create_image(W - pad - int(12 * sc), (y0 + y1) // 2, image=im, anchor="e")
             if name:
                 im = ImageTk.PhotoImage(draw_icon(name, "#ff5c6c" if danger else T["dim"], ic, scale=1))
                 self._icons.append(im)
@@ -1210,34 +1253,58 @@ class PopMenu:
         w.bind("<Up>", lambda e: self._step(-1))
         w.bind("<Down>", lambda e: self._step(1))
         w.bind("<Return>", lambda e: self._fire(self.sel))
-        w.bind("<FocusOut>", lambda e: self.close())
         w.deiconify()
         w.lift()
         try:
             w.focus_force()
-            w.grab_set()
         except tk.TclError:
             pass
-        c.bind("<Button-1>", self._press)
-        self._fade(0)
+        self.t0 = time.time()
+        fade_in(w)
 
-    @staticmethod
-    def _card(W, H, r, fill, line, key):
-        S = 3
-        im = Image.new("RGBA", (W * S, H * S), key if key else (0, 0, 0, 0))
-        ImageDraw.Draw(im).rounded_rectangle([0, 0, W * S - 1, H * S - 1], radius=r * S, fill=fill,
-                                             outline=line, width=S if line else 0)
-        return im.resize((W, H), Image.LANCZOS)
+    @classmethod
+    def _install(cls, root):
+        """App-wide hooks (once): a click anywhere outside the menu, scrolling, Esc, moving or hiding the main
+        window all close it. (A borderless window often never gets keyboard focus on Windows, so waiting for
+        it to lose focus left menus stuck open.)"""
+        if getattr(cls, "_hooked", None) is root:
+            return
+        cls._hooked = root
 
-    def _fade(self, k):
-        if not IS_WIN:
+        def outside(e):
+            m = cls.current
+            if not m or time.time() - m.t0 < 0.05:   # the click that opened it
+                return
+            wp, mp = str(e.widget), str(m.win)
+            if wp != mp and not wp.startswith(mp + "."):
+                m.close()
+
+        def any_close(e=None):
+            m = cls.current
+            if m and time.time() - m.t0 > 0.05:
+                m.close()
+        # one per button: CustomTkinter already has an app-wide <Button-1> hook, and Tk only runs the most
+        # specific match, so a generic <ButtonPress> never saw left clicks
+        for seq in ("<Button-1>", "<Button-2>", "<Button-3>"):
+            root.bind_all(seq, outside, add="+")
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>", "<KeyPress-Escape>"):
+            root.bind_all(seq, any_close, add="+")
+        root.bind("<Configure>", lambda e: any_close() if e.widget is root else None, add="+")
+        root.bind("<Unmap>", lambda e: any_close() if e.widget is root else None, add="+")
+        root.bind("<FocusOut>", lambda e: root.after(120, cls._app_lost_focus), add="+")
+
+    @classmethod
+    def _app_lost_focus(cls):
+        m = cls.current
+        if not m:
             return
         try:
-            self.win.attributes("-alpha", min(1.0, 0.25 + k * 0.25))
-            if k < 3:
-                self.win.after(16, lambda: self._fade(k + 1))
-        except tk.TclError:
+            if m.win.focus_displayof() is None and time.time() - m.t0 > 0.3:   # another program is in front
+                m.close()
+        except (tk.TclError, KeyError):
             pass
+
+    _card = staticmethod(round_card)
 
     def _row_at(self, y):
         for i, (lb, fn, y0, y1) in enumerate(self.rows):
@@ -1266,10 +1333,6 @@ class PopMenu:
         cur = idx.index(self.sel) if self.sel in idx else (-1 if d > 0 else len(idx))
         self._hover(idx[(cur + d) % len(idx)])
 
-    def _press(self, e):
-        if not (0 <= e.x < self.W and 0 <= e.y < self.H):   # a click outside (the grab sends it here)
-            self.close()
-
     def _click(self, e):
         if 0 <= e.x < self.W and 0 <= e.y < self.H:
             self._fire(self._row_at(e.y))
@@ -1286,13 +1349,204 @@ class PopMenu:
         if PopMenu.current is self:
             PopMenu.current = None
         try:
-            self.win.grab_release()
-        except tk.TclError:
-            pass
-        try:
             self.win.destroy()
         except tk.TclError:
             pass
+
+
+class Toast:
+    """Message bubble at the bottom of the main area: a rounded card in its own see-through-cornered window
+    (a rounded label drawn on the page left dark corners over lighter content)."""
+
+    def __init__(self, app):
+        self.app, self.win, self.action, self._job = app, None, None, None
+        r = app.root
+        r.bind("<Configure>", lambda e: self._place() if e.widget is r else None, add="+")
+        r.bind("<Unmap>", lambda e: self.hide() if e.widget is r else None, add="+")
+
+    def show(self, text, ms=3200, action=None):
+        app, sc = self.app, self.app.sc
+        self.hide()
+        try:
+            if app.root.state() in ("iconic", "withdrawn"):
+                return
+        except tk.TclError:
+            return
+        self.action = action
+        w, key = popup_window(app.root, topmost=False)
+        self.win = w
+        f = (FONT, -int(14 * sc))
+        maxw = max(int(240 * sc), min(int(680 * sc), app.main.winfo_width() - int(120 * sc)))
+        c = tk.Canvas(w, bg=key, highlightthickness=0, bd=0, cursor="hand2" if action else "")
+        c.pack()
+        t = c.create_text(0, 0, text=text, fill=T["fg"], font=f, width=maxw, justify="center", anchor="nw")
+        x0, y0, x1, y1 = c.bbox(t)
+        px, py = int(22 * sc), int(12 * sc)
+        W, H = (x1 - x0) + px * 2, max(int(42 * sc), (y1 - y0) + py * 2)
+        c.configure(width=W, height=H)
+        self._img = ImageTk.PhotoImage(round_card(W, H, min(int(16 * sc), H // 2), T["card2"],
+                                                  mix(T["card2"], T["fg"], .12), key))
+        bg = c.create_image(0, 0, image=self._img, anchor="nw")
+        c.tag_lower(bg)
+        c.coords(t, (W - (x1 - x0)) // 2, (H - (y1 - y0)) // 2)
+        if action:
+            c.bind("<Button-1>", lambda e: (self.hide(), action()))
+        else:
+            c.bind("<Button-1>", lambda e: self.hide())
+        self.W, self.H = W, H
+        self._place()
+        w.deiconify()
+        fade_in(w)
+        self._job = app.root.after(ms, self.hide)
+
+    def _place(self):
+        if not self.win:
+            return
+        try:
+            m = self.app.main
+            x = m.winfo_rootx() + (m.winfo_width() - self.W) // 2
+            y = m.winfo_rooty() + m.winfo_height() - self.H - int(16 * self.app.sc)
+            self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+            self.win.lift()
+        except tk.TclError:
+            pass
+
+    def hide(self):
+        if self._job:
+            try:
+                self.app.root.after_cancel(self._job)
+            except (tk.TclError, ValueError):
+                pass
+            self._job = None
+        if self.win:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            self.win = None
+
+
+class Dialog:
+    """Small question box in Audex's style (replaces the plain system / CustomTkinter dialogs): a title,
+    a message, an optional text field and buttons. Enter = OK, Esc = cancel. Blocks like a normal dialog."""
+
+    def __init__(self, app, title, message="", entry=False, ok="OK", cancel="Cancel", danger=False,
+                 initial="", placeholder=""):
+        self.app, self.result = app, None
+        root, sc = app.root, app.sc
+        w, key = popup_window(root, topmost=False)
+        self.win = w
+        W = int(420 * sc)
+        card = ctk.CTkFrame(w, fg_color=T["card"], bg_color=key, corner_radius=int(18 * sc), border_width=1,
+                            border_color=mix(T["card"], T["fg"], .14), width=W)
+        card.pack(fill="both", expand=True)
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=int(22 * sc), pady=(int(20 * sc), int(18 * sc)))
+        ctk.CTkLabel(inner, text=title, font=ctk.CTkFont(family=HEAD, size=17, weight="bold"),
+                     text_color=T["fg"], anchor="w", justify="left").pack(anchor="w", fill="x")
+        if message:
+            ctk.CTkLabel(inner, text=message, font=app.f_body, text_color=T["dim"], anchor="w", justify="left",
+                         wraplength=W - int(50 * sc)).pack(anchor="w", fill="x", pady=(6, 0))
+        self.ent = None
+        if entry:
+            self.ent = ctk.CTkEntry(inner, height=40, corner_radius=12, border_width=1,
+                                    border_color=mix(T["card2"], T["accent"], .35), fg_color=T["card2"],
+                                    text_color=T["fg"], placeholder_text=placeholder or None,
+                                    placeholder_text_color=T["faint"], font=app.f_body, width=W - int(46 * sc))
+            self.ent.pack(fill="x", pady=(14, 0))
+            if initial:
+                self.ent.insert(0, initial)
+        row = ctk.CTkFrame(inner, fg_color="transparent")
+        row.pack(fill="x", pady=(18, 0))
+        red = "#e5484d"
+        okb = ctk.CTkButton(row, text=ok, command=self._ok, height=38, corner_radius=19, width=96,
+                            font=app.f_bold, fg_color=red if danger else T["accent"],
+                            hover_color=mix(red if danger else T["accent"], T["fg"], .18),
+                            text_color="#ffffff" if danger else T["on_accent"])
+        okb.pack(side="right")
+        if cancel:
+            app.pill(row, cancel, self._cancel).pack(side="right", padx=(0, 8))
+        w.bind("<Return>", lambda e: self._ok())
+        w.bind("<KP_Enter>", lambda e: self._ok())
+        w.bind("<Escape>", lambda e: self._cancel())
+        w.update_idletasks()
+        Wd, Hd = w.winfo_reqwidth(), w.winfo_reqheight()
+        try:
+            x = root.winfo_rootx() + (root.winfo_width() - Wd) // 2
+            y = root.winfo_rooty() + max(40, (root.winfo_height() - Hd) // 2 - int(40 * sc))
+        except tk.TclError:
+            x = y = 200
+        w.geometry(f"+{x}+{y}")
+        w.deiconify()
+        fade_in(w)
+        w.lift()
+        try:
+            w.grab_set()
+            w.focus_force()
+            (self.ent or okb).focus_set()
+        except tk.TclError:
+            pass
+
+    def _ok(self):
+        self.result = (self.ent.get() if self.ent else True)
+        self._close()
+
+    def _cancel(self):
+        self.result = None
+        self._close()
+
+    def _close(self):
+        try:
+            self.win.grab_release()
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+    def wait(self):
+        try:
+            self.app.root.wait_window(self.win)
+        except tk.TclError:
+            pass
+        return self.result
+
+
+class Dropdown(ctk.CTkButton):
+    """A pill showing the chosen value; clicking it opens an Audex menu (CTkOptionMenu opened the plain system
+    menu). Same get / set / configure(values=) as the option menu it replaces."""
+
+    def __init__(self, master, app, values, command=None, width=160, height=36, font=None):
+        self._app, self._values, self._cmd, self._value = app, list(values), command, (values[0] if values else "")
+        super().__init__(master, text="", command=self._open, width=width, height=height, corner_radius=height // 2,
+                         font=font or app.f_body, fg_color=T["card2"], hover_color=T["hover"], text_color=T["fg"],
+                         border_width=1, border_color=mix(T["card2"], T["fg"], .08), anchor="w",
+                         image=app.icon("down", T["dim"], 14), compound="right")
+        self._show()
+
+    def _show(self):
+        super().configure(text=short(self._value, 22) + "  ")
+
+    def _open(self):
+        x, y = self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + 4
+        PopMenu(self._app, [(v, (lambda v=v: self._pick(v))) for v in self._values], x, y, checked=self._value,
+                icons=False, min_width=max(150, int(self.winfo_width() / self._app.sc)))
+
+    def _pick(self, v):
+        self.set(v)
+        if self._cmd:
+            self._cmd(v)
+
+    def get(self):
+        return self._value
+
+    def set(self, v):
+        self._value = v
+        self._show()
+
+    def configure(self, require_redraw=False, **kw):
+        if "values" in kw:
+            self._values = list(kw.pop("values"))
+        if kw:
+            super().configure(require_redraw=require_redraw, **kw)
 
 
 class Segmented(ctk.CTkSegmentedButton):
@@ -4462,10 +4716,10 @@ class App:
             f = ctk.CTkFrame(self.main, fg_color="transparent")
             builder(f)
             self.pages[name] = f
-        self.toast_lbl = ctk.CTkLabel(self.main, text="", fg_color=T["card2"], corner_radius=14, text_color=T["fg"],
-                                      font=self.f_body, height=40, padx=18)
-        self._toast_action = None
-        self.toast_lbl.bind("<Button-1>", lambda e: self._toast_action and self._toast_action())
+        if getattr(self, "_toast", None):   # rebuilt after a theme change: keep the one toast window
+            self._toast.hide()
+        else:
+            self._toast = Toast(self)
         self._build_panel()
         self._build_player()
         self.refresh_account_badge()
@@ -4511,6 +4765,7 @@ class App:
         self.btn_chill = top_pill("Chill", "chill", self.toggle_chill)
         self.btn_chill.pack(side="left", padx=(0, 8))
         self.btn_ov = top_pill("Overlay", "overlay", self.toggle_overlay)
+        self._tb_wide = None   # new buttons after a theme change: fit them again
         tb.bind("<Configure>", lambda e: self.root.after_idle(self._fit_topbar), add="+")
         self.btn_ov.pack(side="left", padx=(0, 8))
         self.btn_panel = self.icon_btn(right, "panel", self.toggle_panel, size=18, box=36,
@@ -4733,16 +4988,9 @@ class App:
 
     def toast(self, text, ms=3200, action=None):
         try:
-            self._toast_action = action
-            wrap = max(240, min(720, self.main.winfo_width() - 120))
-            self.toast_lbl._label.configure(wraplength=wrap, justify="center")
-            self.toast_lbl.configure(text=text, cursor="hand2" if action else "",
-                                     height=40 + 22 * min(3, int(len(text) * 8.2 // wrap)))
-            self.toast_lbl.place(relx=0.5, rely=1.0, anchor="s", y=-16)
-            self.toast_lbl.lift()
-            self.later("toast", ms, lambda: self.toast_lbl.place_forget())
-        except tk.TclError:
-            pass
+            self._toast.show(text, ms, action)
+        except (tk.TclError, AttributeError):
+            log("toast failed\n" + traceback.format_exc())
 
     # ------------------------------------------------ pages
     def _page_lyrics(self, f):
@@ -5792,11 +6040,8 @@ class App:
         bar.pack(fill="x", pady=(6, 10))
         ctk.CTkLabel(bar, text="PRESET", font=ctk.CTkFont(family=HEAD, size=12, weight="bold"),
                      text_color=T["faint"]).pack(side="left", padx=(2, 10))
-        self.eq_preset = ctk.CTkOptionMenu(bar, values=self.preset_names(), command=self.apply_preset,
-                                           fg_color=T["card2"], button_color=T["card2"], button_hover_color=T["hover"],
-                                           dropdown_fg_color=T["card2"], dropdown_hover_color=T["hover"],
-                                           text_color=T["fg"], dropdown_text_color=T["fg"], font=self.f_bold,
-                                           dropdown_font=self.f_body, corner_radius=12, width=190, height=36)
+        self.eq_preset = Dropdown(bar, self, self.preset_names(), command=self.apply_preset, width=190,
+                                  font=self.f_bold)
         self.eq_preset.pack(side="left")
         self.pill(bar, "Save preset", self.save_preset, icon="save").pack(side="left", padx=(10, 0))
         self.eq_del = self.pill(bar, "Delete", self.delete_preset, icon="trash")
@@ -5964,11 +6209,8 @@ class App:
         ctk.CTkLabel(row, text="Start it by itself when I'm away for", font=self.f_body,
                      text_color=T["dim"]).pack(side="left", padx=(24, 8))
         idle_opts = {"Never": 0, "2 minutes": 2, "5 minutes": 5, "10 minutes": 10, "15 minutes": 15, "30 minutes": 30}
-        om = ctk.CTkOptionMenu(row, values=list(idle_opts), width=140, height=34, corner_radius=12,
-                               fg_color=T["card2"], button_color=T["card2"], button_hover_color=T["hover"],
-                               dropdown_fg_color=T["card2"], dropdown_hover_color=T["hover"], text_color=T["fg"],
-                               dropdown_text_color=T["fg"], font=self.f_body,
-                               command=lambda v: self._set("chill_idle", idle_opts[v]))
+        om = Dropdown(row, self, list(idle_opts), width=150, height=34,
+                      command=lambda v: self._set("chill_idle", idle_opts[v]))
         om.set(next((k for k, v in idle_opts.items() if v == self.s["chill_idle"]), "Never"))
         om.pack(side="left")
         self.sw_awake = self.switch(ch, "Keep the screen on whenever music is playing",
@@ -6190,6 +6432,7 @@ class App:
         mid = ctk.CTkFrame(p, fg_color="transparent")
         mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.38)
         self.pl_mid = mid
+        self._mid_spot = None
         p.bind("<Configure>", lambda e: self.root.after_idle(self._fit_player_left), add="+")
         ctl = self.pl_ctl = ctk.CTkFrame(mid, fg_color="transparent")
         ctl.pack()
@@ -6978,11 +7221,7 @@ class App:
         self.apply_eq()
 
     def save_preset(self):
-        dlg = ctk.CTkInputDialog(text="Name for this sound preset:", title="Save preset",
-                                 fg_color=T["card"], button_fg_color=T["accent"],
-                                 button_hover_color=mix(T["accent"], T["fg"], .2), button_text_color=T["on_accent"],
-                                 entry_fg_color=T["card2"], entry_text_color=T["fg"], text_color=T["fg"])
-        name = (dlg.get_input() or "").strip()[:30]
+        name = self._ask_text("Name for this sound preset", "Save preset", ok="Save")[:30]
         if not name or name in EQ_PRESETS or name == "Custom":
             if name:
                 self.toast("Pick a different name")
@@ -7233,12 +7472,12 @@ class App:
         self.toast("Connect your YouTube Music account in Settings to make playlists", 5000)
         return True
 
-    def _ask_text(self, prompt, title):
-        dlg = ctk.CTkInputDialog(text=prompt, title=title,
-                                 fg_color=T["card"], button_fg_color=T["accent"],
-                                 button_hover_color=mix(T["accent"], T["fg"], .2), button_text_color=T["on_accent"],
-                                 entry_fg_color=T["card2"], entry_text_color=T["fg"], text_color=T["fg"])
-        return (dlg.get_input() or "").strip()
+    def _ask_text(self, prompt, title, ok="OK", initial=""):
+        r = Dialog(self, title, prompt, entry=True, ok=ok, initial=initial).wait()
+        return (r or "").strip()
+
+    def confirm(self, title, message, ok="OK", danger=False):
+        return bool(Dialog(self, title, message, ok=ok, danger=danger).wait())
 
     def my_playlists(self, cb, fresh=False):
         """Your own (editable) playlists as [(id, title)], cached for a minute."""
@@ -7829,9 +8068,9 @@ class App:
                   else self.toast(f"Couldn't remove it: {m}", 6000))
 
     def delete_playlist(self, item):
-        from tkinter import messagebox
-        if not messagebox.askyesno(APP, f"Delete “{item.get('title')}” from your YouTube Music account?\n\n"
-                                        "This can't be undone.", icon="warning"):
+        if not self.confirm(f"Delete “{short(item.get('title') or 'playlist', 40)}”?",
+                            "It's removed from your YouTube Music account. This can't be undone.",
+                            ok="Delete", danger=True):
             return
 
         def done(_):
