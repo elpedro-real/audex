@@ -987,6 +987,7 @@ class Engine(threading.Thread):
                 self.out.put(("status", {"pos": pos, "dur": m.get("duration"),
                                          "paused": bool(m.get("pause")), "idle": idle,
                                          "buffering": bool(m.get("paused-for-cache")),
+                                         "channels": m.get("audio-params/channel-count") if not idle else None,
                                          "loading": self.state == "loading" or (not idle and pos is None)}))
         except (OSError, ConnectionError) as e:
             if self.running:
@@ -1103,6 +1104,212 @@ def sound_end(url, ua, dur):
     if end is not None and dur - 25 <= end < dur - 0.3:
         return end
     return None
+
+
+def _menu_icon(label):
+    """An icon for a menu entry, picked from its wording."""
+    t = label.lower().strip("\u2605\u2022 \uff0b+")
+    for keys, ic in ((("add to playlist", "new playlist", "save as playlist", "playlist"), "addlist"),
+                     (("play next",), "next"), (("shuffle",), "shuffle"), (("start radio", "radio"), "radio"),
+                     (("play", "resume"), "play"), (("pause",), "pause"),
+                     (("add to queue", "queue"), "queue"),
+                     (("add to playlist", "new playlist", "save as playlist"), "addlist"),
+                     (("go to artist", "artist"), "account"), (("remove from library", "save to library", "like"), "heart"),
+                     (("download",), "download"), (("copy", "code:", "invite"), "link"),
+                     (("delete", "remove", "clear", "stop syncing"), "trash"),
+                     (("start a session", "join"), "together"), (("leave", "end the session", "close", "hide"), "close"),
+                     (("min", "end of song", "sleep", "off", "cancel timer"), "moon"),
+                     (("small", "medium", "large", "huge", "size"), "expand"), (("opacity", "overlay"), "overlay"),
+                     (("lyrics",), "lyrics"), (("open",), "now"), (("refresh", "sync", "reset"), "refresh"),
+                     (("settings",), "settings")):
+        if any(t.startswith(k) or k in t for k in keys):
+            return ic
+    return None
+
+
+class PopMenu:
+    """Right-click menu in Audex's own style: a rounded card with icons and a soft hover highlight
+    (replaces the plain system menu). Esc, a click elsewhere or switching windows closes it."""
+    current = None
+
+    def __init__(self, app, entries, x, y):
+        if PopMenu.current:
+            PopMenu.current.close()
+        PopMenu.current = self
+        self.app, root, sc = app, app.root, app.sc
+        self.entries = [(lb, fn) for lb, fn in entries]
+        while self.entries and self.entries[-1][0] == "-":
+            self.entries.pop()
+        f = tkfont.Font(family=FONT, size=-int(13 * sc))
+        self.font = f
+        rh, sh, pad, ic = int(34 * sc), int(11 * sc), int(6 * sc), int(16 * sc)
+        tx = pad + int(14 * sc) + ic + int(12 * sc)
+        W = max([f.measure(lb) for lb, _ in self.entries if lb != "-"] + [80]) + tx + int(26 * sc)
+        W = max(W, int(190 * sc))
+        self.rows, yy = [], pad
+        for lb, fn in self.entries:
+            if lb == "-":
+                self.rows.append(("-", None, yy, yy + sh))
+                yy += sh
+            else:
+                self.rows.append((lb, fn, yy, yy + rh))
+                yy += rh
+        H = yy + pad
+        self.W, self.H, self.rh, self.pad = W, H, rh, pad
+        w = self.win = tk.Toplevel(root)
+        w.withdraw()
+        w.overrideredirect(True)
+        try:
+            w.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        # corners: a colour one step off the page background is made see-through, so the anti-aliased
+        # edge blends into what's behind the menu instead of leaving a dark fringe on light themes
+        br, bgn, bb = rgb(T["bg"])
+        key = "#%02x%02x%02x" % (br, bgn, bb + 1 if bb < 255 else bb - 1)
+        bgc = key
+        w.configure(bg=bgc)
+        if IS_WIN:
+            try:
+                w.attributes("-transparentcolor", key)
+                w.attributes("-alpha", 0.0)
+            except tk.TclError:
+                pass
+        c = self.c = tk.Canvas(w, width=W, height=H, bg=bgc, highlightthickness=0, bd=0, cursor="hand2")
+        c.pack()
+        r = int(12 * sc)
+        self._bg = ImageTk.PhotoImage(self._card(W, H, r, T["card2"], mix(T["card2"], T["fg"], .13), key))
+        self.bg_item = c.create_image(0, 0, image=self._bg, anchor="nw")
+        self._hl = ImageTk.PhotoImage(self._card(W - pad * 2, rh - int(4 * sc), int(8 * sc), mix(T["card2"], T["fg"], .1),
+                                                 None, mix(T["card2"], T["fg"], .1)))
+        self.hl = c.create_image(-999, 0, image=self._hl, anchor="nw")
+        self._icons = []
+        self.items = []
+        for i, (lb, fn, y0, y1) in enumerate(self.rows):
+            if lb == "-":
+                c.create_line(pad + int(12 * sc), (y0 + y1) // 2, W - pad - int(12 * sc), (y0 + y1) // 2,
+                              fill=mix(T["card2"], T["fg"], .12), width=max(1, int(sc)))
+                continue
+            danger = lb.lower().startswith(("delete", "end the session"))
+            col = "#ff5c6c" if danger else T["fg"]
+            name = _menu_icon(lb)
+            if name:
+                im = ImageTk.PhotoImage(draw_icon(name, "#ff5c6c" if danger else T["dim"], ic, scale=1))
+                self._icons.append(im)
+                c.create_image(pad + int(14 * sc), (y0 + y1) // 2, image=im, anchor="w")
+            self.items.append(c.create_text(tx, (y0 + y1) // 2, text=lb.strip(), anchor="w", fill=col, font=f))
+        self.sel = None
+        sw, shh = root.winfo_screenwidth(), root.winfo_screenheight()
+        x = min(max(0, x), sw - W - 4)
+        y = y if y + H < shh - 40 else max(0, y - H)
+        w.geometry(f"{W}x{H}+{int(x)}+{int(y)}")
+        c.bind("<Motion>", self._motion)
+        c.bind("<Leave>", lambda e: self._hover(None))
+        c.bind("<ButtonRelease-1>", self._click)
+        w.bind("<Escape>", lambda e: self.close())
+        w.bind("<Up>", lambda e: self._step(-1))
+        w.bind("<Down>", lambda e: self._step(1))
+        w.bind("<Return>", lambda e: self._fire(self.sel))
+        w.bind("<FocusOut>", lambda e: self.close())
+        w.deiconify()
+        w.lift()
+        try:
+            w.focus_force()
+            w.grab_set()
+        except tk.TclError:
+            pass
+        c.bind("<Button-1>", self._press)
+        self._fade(0)
+
+    @staticmethod
+    def _card(W, H, r, fill, line, key):
+        S = 3
+        im = Image.new("RGBA", (W * S, H * S), key if key else (0, 0, 0, 0))
+        ImageDraw.Draw(im).rounded_rectangle([0, 0, W * S - 1, H * S - 1], radius=r * S, fill=fill,
+                                             outline=line, width=S if line else 0)
+        return im.resize((W, H), Image.LANCZOS)
+
+    def _fade(self, k):
+        if not IS_WIN:
+            return
+        try:
+            self.win.attributes("-alpha", min(1.0, 0.25 + k * 0.25))
+            if k < 3:
+                self.win.after(16, lambda: self._fade(k + 1))
+        except tk.TclError:
+            pass
+
+    def _row_at(self, y):
+        for i, (lb, fn, y0, y1) in enumerate(self.rows):
+            if lb != "-" and y0 <= y < y1:
+                return i
+        return None
+
+    def _hover(self, i):
+        self.sel = i
+        if i is None:
+            self.c.coords(self.hl, -999, 0)
+            return
+        y0 = self.rows[i][2]
+        self.c.coords(self.hl, self.pad, y0 + int(2 * self.app.sc))
+        self.c.tag_raise(self.hl, self.bg_item)
+
+    def _motion(self, e):
+        i = self._row_at(e.y)
+        if i != self.sel:
+            self._hover(i)
+
+    def _step(self, d):
+        idx = [i for i, r in enumerate(self.rows) if r[0] != "-"]
+        if not idx:
+            return
+        cur = idx.index(self.sel) if self.sel in idx else (-1 if d > 0 else len(idx))
+        self._hover(idx[(cur + d) % len(idx)])
+
+    def _press(self, e):
+        if not (0 <= e.x < self.W and 0 <= e.y < self.H):   # a click outside (the grab sends it here)
+            self.close()
+
+    def _click(self, e):
+        if 0 <= e.x < self.W and 0 <= e.y < self.H:
+            self._fire(self._row_at(e.y))
+
+    def _fire(self, i):
+        if i is None:
+            return
+        fn = self.rows[i][1]
+        self.close()
+        if fn:
+            self.app.root.after(1, fn)
+
+    def close(self):
+        if PopMenu.current is self:
+            PopMenu.current = None
+        try:
+            self.win.grab_release()
+        except tk.TclError:
+            pass
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+
+class Segmented(ctk.CTkSegmentedButton):
+    """Segmented control whose selected segment uses the theme's on-accent text colour (plain fg text was
+    unreadable on the accent in light / mono themes)."""
+
+    def _select_button_by_value(self, value):
+        super()._select_button_by_value(value)
+        b = self._buttons_dict.get(value)
+        if b is not None:
+            b.configure(text_color=T["on_accent"])
+
+    def _unselect_button_by_value(self, value):
+        super()._unselect_button_by_value(value)
+        b = self._buttons_dict.get(value)
+        if b is not None:
+            b.configure(text_color=T["fg"])
 
 
 class Ghost(threading.Thread):
@@ -4203,7 +4410,7 @@ class App:
         return f
 
     def segmented(self, master, values, command):
-        return ctk.CTkSegmentedButton(
+        return Segmented(
             master, values=values, command=command, height=36, corner_radius=18, font=self.f_bold,
             fg_color=T["card"], unselected_color=T["card"], unselected_hover_color=T["hover"],
             selected_color=T["accent"], selected_hover_color=mix(T["accent"], T["fg"], .2),
@@ -4228,14 +4435,10 @@ class App:
                              button_hover_color=T["accent"])
 
     def popup_menu(self, entries, x, y):
-        m = tk.Menu(self.root, tearoff=0, bg=T["card2"], fg=T["fg"], activebackground=T["accent"],
-                    activeforeground=T["on_accent"], bd=0, relief="flat", font=(FONT, 10))
-        for label, fn in entries:
-            if label == "-":
-                m.add_separator()
-            else:
-                m.add_command(label="  " + label + "  ", command=fn)
-        m.tk_popup(x, y)
+        try:
+            PopMenu(self, entries, x, y)
+        except Exception:
+            log("menu failed\n" + traceback.format_exc())
 
     # ------------------------------------------------ layout
     def _build(self):
@@ -4260,7 +4463,7 @@ class App:
             builder(f)
             self.pages[name] = f
         self.toast_lbl = ctk.CTkLabel(self.main, text="", fg_color=T["card2"], corner_radius=14, text_color=T["fg"],
-                                      font=self.f_body, height=40)
+                                      font=self.f_body, height=40, padx=18)
         self._toast_action = None
         self.toast_lbl.bind("<Button-1>", lambda e: self._toast_action and self._toast_action())
         self._build_panel()
@@ -4531,7 +4734,10 @@ class App:
     def toast(self, text, ms=3200, action=None):
         try:
             self._toast_action = action
-            self.toast_lbl.configure(text="   " + text + "   ", cursor="hand2" if action else "")
+            wrap = max(240, min(720, self.main.winfo_width() - 120))
+            self.toast_lbl._label.configure(wraplength=wrap, justify="center")
+            self.toast_lbl.configure(text=text, cursor="hand2" if action else "",
+                                     height=40 + 22 * min(3, int(len(text) * 8.2 // wrap)))
             self.toast_lbl.place(relx=0.5, rely=1.0, anchor="s", y=-16)
             self.toast_lbl.lift()
             self.later("toast", ms, lambda: self.toast_lbl.place_forget())
@@ -5985,7 +6191,7 @@ class App:
         mid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.38)
         self.pl_mid = mid
         p.bind("<Configure>", lambda e: self.root.after_idle(self._fit_player_left), add="+")
-        ctl = ctk.CTkFrame(mid, fg_color="transparent")
+        ctl = self.pl_ctl = ctk.CTkFrame(mid, fg_color="transparent")
         ctl.pack()
         self.btn_shuffle = self.icon_btn(ctl, "shuffle", self.toggle_shuffle, size=17, box=34)
         self.btn_shuffle.pack(side="left", padx=6)
@@ -6010,15 +6216,16 @@ class App:
 
         right = ctk.CTkFrame(p, fg_color="transparent")
         right.place(relx=1.0, x=-16, rely=0.5, anchor="e")
+        self.pl_right = right
         self.btn_lyr = self.icon_btn(right, "lyrics", lambda: self.show("lyrics" if self.page != "lyrics" else "now"),
-                                     size=17, box=34)
-        self.btn_lyr.pack(side="left")
-        self.icon_btn(right, "eq", lambda: self.show("eq"), size=17, box=34).pack(side="left")
-        self.icon_btn(right, "queue", lambda: self.show("queue"), size=17, box=34).pack(side="left")
-        self.btn_sleep = self.icon_btn(right, "moon", self.sleep_menu, size=16, box=34)
-        self.btn_sleep.pack(side="left")
-        self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=17, box=34)
-        self.btn_mute.pack(side="left", padx=(8, 0))
+                                     size=17, box=34, radius=9)
+        self.btn_lyr.pack(side="left", padx=3)
+        self.icon_btn(right, "eq", lambda: self.show("eq"), size=17, box=34, radius=9).pack(side="left", padx=3)
+        self.icon_btn(right, "queue", lambda: self.show("queue"), size=17, box=34, radius=9).pack(side="left", padx=3)
+        self.btn_sleep = self.icon_btn(right, "moon", self.sleep_menu, size=16, box=34, radius=9)
+        self.btn_sleep.pack(side="left", padx=3)
+        self.btn_mute = self.icon_btn(right, "volume", self.toggle_mute, size=17, box=34, radius=9)
+        self.btn_mute.pack(side="left", padx=(12, 0))
         self.vol = ctk.CTkSlider(right, from_=0, to=100, command=self._vol_changed, width=96, height=14,
                                  progress_color=T["fg"], fg_color=mix(T["side"], T["fg"], .14), button_color=T["fg"],
                                  button_hover_color=T["accent"])
@@ -6204,23 +6411,48 @@ class App:
         """Keep the song info + buttons left of the play controls: shorten the title / artist to fit, and only
         drop the download button on very narrow windows."""
         try:
+            # the play controls stay centred but shrink so they never run under the volume / queue buttons
+            W = self.pl_mid.master.winfo_width()
+            if W > 1:
+                rw = self.pl_right.winfo_reqwidth() + 16
+                w = int(min(W * 0.38, W - 2 * (rw + 24)))
+                least = max(300, self.pl_ctl.winfo_reqwidth() + 8)
+                if w >= least:   # centred
+                    spot = dict(relx=0.5, x=0, anchor="center", width=w)
+                else:            # too narrow to centre: sit just left of the right-hand buttons
+                    w = least
+                    spot = dict(relx=1.0, x=-(rw + 14), anchor="e", width=w)
+                if getattr(self, "_mid_spot", None) != spot:
+                    self._mid_spot = spot
+                    self.pl_mid.place_configure(relwidth=0, **spot)
+                    self.pl_mid.master.update_idletasks()
             room = self.pl_mid.winfo_x() - 22
             if room <= 1:
                 return
             title, artist = getattr(self, "_now_text", ("Nothing playing", "Pick a song to start"))
+            lens = {self.now_title: [title, 24], self.now_artist: [artist, 32]}
+
+            def fits():
+                for lbl, (full, n) in lens.items():
+                    lbl.configure(text=short(full, n))
+                self.pl_left.update_idletasks()
+                return self.pl_left.winfo_reqwidth() <= room
+
+            def squeeze(floor):
+                while not fits():
+                    lbl = max(lens, key=lambda k: lens[k][1])   # trim the longer line first
+                    if lens[lbl][1] <= floor:
+                        return False
+                    lens[lbl][1] -= 2
+                return True
+
             if not self.btn_dl.winfo_manager():
                 self.btn_dl.pack(side="left")
-            labels = ((self.now_title, title, 24), (self.now_artist, artist, 32))
-            for lbl, full, n in labels:
-                lbl.configure(text=short(full, n))
-            self.pl_left.update_idletasks()
-            for lbl, full, n in labels:
-                while n > 8 and self.pl_left.winfo_reqwidth() > room:
-                    n -= 2
-                    lbl.configure(text=short(full, n))
-                    self.pl_left.update_idletasks()
-            if self.pl_left.winfo_reqwidth() > room:
+            if not squeeze(14):   # rather drop the download button than cut the title to a stub
                 self.btn_dl.pack_forget()
+                for v in lens.values():
+                    v[1] = 24 if v[0] is title else 32
+                squeeze(8)
         except (tk.TclError, AttributeError):
             pass
 
@@ -6773,6 +7005,7 @@ class App:
 
     def set_karaoke(self, on):
         self.s["karaoke"] = bool(on)
+        self._kar_off = None
         self.apply_eq()
         for w, fn in ((getattr(self, "sw_karaoke", None), "select" if on else "deselect"),):
             if w:
@@ -6783,9 +7016,26 @@ class App:
             pass
         self.toast("Karaoke on: the singer is turned down (works best on studio songs)" if on else "Karaoke off")
 
+    def _karaoke_check(self, s):
+        """Karaoke cancels the centre channel, which on a mono recording is everything: switch it off for those
+        songs (and back on for the next stereo one)."""
+        ch, cur = s.get("channels"), self.current()
+        if not self.s.get("karaoke") or not ch or not cur or s.get("loading"):
+            return
+        off = getattr(self, "_kar_off", None)
+        if ch == 1 and off != cur["id"]:
+            self._kar_off = cur["id"]
+            self.apply_eq(save=False)
+            self.toast("Karaoke paused: this song is mono, so the voice can't be separated")
+        elif ch >= 2 and off and off != cur["id"]:
+            self._kar_off = None
+            self.apply_eq(save=False)
+
     def apply_eq(self, save=True):
         if self.engine:
-            self.engine.send("af", af_chain(self.s))
+            cur = self.current()
+            mono = bool(cur and getattr(self, "_kar_off", None) == cur.get("id"))
+            self.engine.send("af", af_chain(dict(self.s, karaoke=False) if mono else self.s))
         if save:
             self.save_settings()
 
@@ -7139,13 +7389,17 @@ class App:
 
         def work():
             st = wrapped_stats(load_plays(), period)
+            cache = self.__dict__.setdefault("_wr_cover_cache", {})
             covers = {}
             for e in st["songs"]:
-                if e.get("thumb"):
+                if e["id"] in cache:
+                    covers[e["id"]] = cache[e["id"]]
+                elif e.get("thumb"):
                     try:
                         r = requests.get(hires(e["thumb"], 226), timeout=8)
                         covers[e["id"]] = Image.open(io.BytesIO(r.content))
                         covers[e["id"]].load()
+                        cache[e["id"]] = covers[e["id"]]
                     except Exception:
                         pass
             return st, render_wrapped(st, covers, c1, c2)
@@ -8451,7 +8705,7 @@ class App:
         g = getattr(self, "_ghost", None)
         if g and g.dead and not g.started.is_set():
             self._ghost = g = None
-        if cf <= 0 or s["paused"] or s["idle"] or s.get("buffering") or s["pos"] is None or not self.dur:
+        if cf <= 0 or getattr(self, "_fading", False) or s["paused"] or s["idle"] or s.get("buffering") or s["pos"] is None or not self.dur:
             if g and not g.started.is_set():
                 g.stop()
                 self._ghost = None
@@ -8530,7 +8784,10 @@ class App:
         if not getattr(self, "_cf_in", None):
             return
         cf = (float(self.s.get("crossfade") or 0) or 1) * 0.6   # the next song comes up quicker than the old one goes
-        target = 0 if self.muted else self.s["volume"]
+        target = self.s["volume"]
+        if getattr(self, "_fading", False):   # the sleep timer owns the volume now
+            self._cf_in = None
+            return
         # timed from when the next song really started (set in _status), not from stale updates of the old one
         pos = (time.time() - self._cf_t0) if getattr(self, "_cf_t0", None) else 0
         if time.time() - self._cf_in > cf + 20 or pos >= cf:
@@ -8552,6 +8809,7 @@ class App:
             self._cf_tick(s)
         except Exception:
             log("crossfade error\n" + traceback.format_exc())
+        self._karaoke_check(s)
         if getattr(self, "lt", None):
             try:
                 if self.lt_host:
