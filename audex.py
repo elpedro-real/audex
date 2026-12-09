@@ -4688,6 +4688,87 @@ class App:
                              progress_color=T["accent"], button_color=T["fg"], fg_color=T["card2"],
                              button_hover_color=T["accent"])
 
+    def set_section(self, master, title, icon, sub=None):
+        """A settings group: its own card with an icon badge, a title and a one-line summary."""
+        card = self.card(master)
+        card.pack(fill="x", pady=(18, 0))
+        head = ctk.CTkFrame(card, fg_color="transparent")
+        head.pack(fill="x", padx=22, pady=(18, 6))
+        badge = ctk.CTkLabel(head, text="", width=38, height=38, corner_radius=12,
+                             fg_color=mix(T["card"], T["accent"], .16),
+                             image=self.icon(icon, T["accent"], 19))
+        badge.pack(side="left")
+        tx = ctk.CTkFrame(head, fg_color="transparent")
+        tx.pack(side="left", padx=(14, 0))
+        ctk.CTkLabel(tx, text=title, font=self.f_h2, text_color=T["fg"], anchor="w", height=22).pack(anchor="w")
+        if sub:
+            ctk.CTkLabel(tx, text=sub, font=self.f_small, text_color=T["dim"], anchor="w", height=16).pack(anchor="w")
+        return card
+
+    def set_divider(self, card):
+        tk.Frame(card, bg=mix(T["card"], T["fg"], .1), height=1, bd=0, highlightthickness=0).pack(fill="x", padx=22)
+
+    def set_row(self, card, title, desc, make, first=False, last=False, desc_ref=False):
+        """One setting on its own line: name and explanation on the left, its control on the right, a thin line
+        between settings."""
+        if first:
+            ctk.CTkFrame(card, fg_color="transparent", height=6, corner_radius=0).pack(fill="x", padx=22)
+        else:
+            self.set_divider(card)
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(12, 18 if last else 12))
+        ctl = make(row)
+        ctl.pack(side="right", padx=(18, 0))
+        left = ctk.CTkFrame(row, fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(left, text=title, font=self.f_bold, text_color=T["fg"], anchor="w", height=20).pack(anchor="w")
+        d = ctk.CTkLabel(left, text=desc, font=self.f_small, text_color=T["dim"], anchor="w", justify="left",
+                         wraplength=520)
+        if desc or desc_ref or not title:
+            d.pack(anchor="w", pady=(2, 0))
+        else:
+            d.pack(anchor="w")
+        self._last_desc = d
+
+        def fit(e=None):   # wrap the explanation in whatever room the control leaves
+            try:
+                room = row.winfo_width() - ctl.winfo_reqwidth() - 40
+                if room > 120:
+                    d.configure(wraplength=min(560, room))
+            except tk.TclError:
+                pass
+        row.bind("<Configure>", lambda e: fit(), add="+")
+        return d if desc_ref else ctl
+
+    def set_note(self, card, text):
+        lb = ctk.CTkLabel(card, text=text, font=self.f_small, text_color=T["faint"], anchor="w", justify="left",
+                          wraplength=820)
+        lb.pack(fill="x", padx=22, pady=(0, 16))
+        self.wrap_to(lb, card)
+
+    def wrap_to(self, label, box, pad=50):
+        """Keep a label's text wrapped to the width of the box it sits in."""
+        def fit(e=None):   # (CustomTkinter frames report resizes from their inner canvas)
+            try:
+                w = box.winfo_width()
+                if w > pad + 100 and label.cget("wraplength") != w - pad:
+                    label.configure(wraplength=w - pad)
+            except tk.TclError:
+                pass
+        box.bind("<Configure>", fit, add="+")
+
+    def onoff(self, cmd, on):
+        """Factory for a bare switch (no text) for set_row."""
+        def make(master):
+            sw = ctk.CTkSwitch(master, text="", command=cmd, width=46, switch_width=40, switch_height=22,
+                               progress_color=T["accent"], button_color=T["fg"],
+                               fg_color=mix(T["card"], T["fg"], .2),
+                               button_hover_color=T["accent"])
+            if on:
+                sw.select()
+            return sw
+        return make
+
     def popup_menu(self, entries, x, y):
         try:
             PopMenu(self, entries, x, y)
@@ -6100,10 +6181,9 @@ class App:
         self.heading(f, "Settings").pack(fill="x")
 
         # appearance
-        ap = self.card(f)
-        ap.pack(fill="x", pady=(8, 0))
-        ctk.CTkLabel(ap, text="Theme", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
-                                                                                           pady=(16, 8))
+        ap = self.set_section(f, "Theme", "wrapped", "Colours for the whole app, the overlay and chill mode")
+        ap.pack_configure(pady=(8, 0))
+        ctk.CTkFrame(ap, fg_color="transparent", height=4, corner_radius=0).pack(fill="x", padx=22)
         # drawn on one canvas: 24 tiles as separate widgets smeared badly while scrolling on Windows
         tc = self.theme_canvas = tk.Canvas(ap, bg=T["card"], highlightthickness=0, bd=0, height=10)
         tc.pack(fill="x", padx=16, pady=(0, 16))
@@ -6120,49 +6200,15 @@ class App:
         tc.tag_bind("tile", "<Enter>", lambda e: tc.configure(cursor="hand2"))
         tc.tag_bind("tile", "<Leave>", lambda e: tc.configure(cursor=""))
 
-        # overlay & visuals
-        ov = self.card(f)
-        ov.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(ov, text="Overlay & visuals", font=self.f_h2, text_color=T["fg"], anchor="w").pack(
-            fill="x", padx=22, pady=(16, 6))
-        row = ctk.CTkFrame(ov, fg_color="transparent")
-        row.pack(fill="x", padx=22, pady=4)
-        self.pill(row, "Show / hide overlay", self.toggle_overlay, primary=True, icon="overlay").pack(side="left")
-        ctk.CTkLabel(row, text="Overlay opacity", font=self.f_body, text_color=T["dim"]).pack(side="left", padx=(24, 8))
-        self.ov_alpha = self.slider(row, 0.4, 1.0, lambda v: self.set_overlay_alpha(float(v)), number_of_steps=12,
-                                    width=180)
-        self.ov_alpha.set(self.s["overlay_alpha"])
-        self.ov_alpha.pack(side="left")
-        row = ctk.CTkFrame(ov, fg_color="transparent")
-        row.pack(fill="x", padx=22, pady=(6, 4))
-        ctk.CTkLabel(row, text="Overlay size", font=self.f_body, text_color=T["dim"]).pack(side="left", padx=(0, 12))
-        self.ov_size = self.segmented(row, list(OVERLAY_SIZES), self.set_overlay_size)
-        self.ov_size.set(self.s.get("overlay_size", "Medium"))
-        self.ov_size.pack(side="left")
-        ctk.CTkLabel(row, text="or drag the overlay's edges to resize it", font=self.f_small,
-                     text_color=T["faint"]).pack(side="left", padx=(14, 0))
-        self.sw_viz = self.switch(ov, "Live spectrum visualizer (uses ~1% CPU)", self._toggle_viz)
-        self.sw_ovstart = self.switch(ov, "Open the overlay when Audex starts",
-                                      lambda: self._set("overlay_on", bool(self.sw_ovstart.get())))
-        self.sw_np = self.switch(ov, "Start on the Now Playing screen (instead of Home)",
-                                 lambda: self._set("start_page", "now" if self.sw_np.get() else "home"))
-        self.sw_ovlyr = self.switch(ov, "Show the current lyric line in the overlay",
-                                    lambda: (self._set("overlay_lyrics", bool(self.sw_ovlyr.get())), self._update_lyr()))
-        for sw, on in ((self.sw_viz, self.s["visualizer"]), (self.sw_ovstart, self.s["overlay_on"]),
-                       (self.sw_ovlyr, self.s["overlay_lyrics"]), (self.sw_np, self.s.get("start_page") == "now")):
-            if on:
-                sw.select()
-            sw.pack(anchor="w", padx=22, pady=4)
-        ctk.CTkLabel(ov, text="Global hotkeys (work in games and other apps):  Ctrl+Shift+O overlay · Ctrl+Shift+Space "
-                     "play/pause · Ctrl+Shift+→ / ← next/previous · media keys",
-                     font=self.f_small, text_color=T["faint"], anchor="w", justify="left", wraplength=820).pack(
-            fill="x", padx=22, pady=(6, 16))
-
         # account
         self.acct_card = self.card(f)
-        self.acct_card.pack(fill="x", pady=(12, 0))
-        self.acct_status = ctk.CTkLabel(self.acct_card, text="", font=self.f_h2, text_color=T["fg"], anchor="w")
-        self.acct_status.pack(fill="x", padx=22, pady=(16, 4))
+        self.acct_card.pack(fill="x", pady=(18, 0))
+        head = ctk.CTkFrame(self.acct_card, fg_color="transparent")
+        head.pack(fill="x", padx=22, pady=(18, 10))
+        ctk.CTkLabel(head, text="", width=38, height=38, corner_radius=12, fg_color=mix(T["card"], T["accent"], .16),
+                     image=self.icon("account", T["accent"], 19)).pack(side="left")
+        self.acct_status = ctk.CTkLabel(head, text="", font=self.f_h2, text_color=T["fg"], anchor="w")
+        self.acct_status.pack(side="left", padx=(14, 0))
         self.acct_connected = ctk.CTkFrame(self.acct_card, fg_color="transparent")
         ctk.CTkLabel(self.acct_connected, text="Your playlists and Liked songs are in Library → From your account.",
                      font=self.f_body, text_color=T["dim"], anchor="w").pack(anchor="w")
@@ -6179,8 +6225,10 @@ class App:
                  "        (bash or cmd, either works; Copy request headers works too).\n"
                  "  5.  Click in the box below, press Ctrl+V, then Connect.\n"
                  "Your login stays on this PC (in your user folder) and is only ever sent to YouTube.")
-        ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=T["dim"], anchor="w",
-                     justify="left").pack(anchor="w")
+        steps_lbl = ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=T["dim"], anchor="w",
+                                 justify="left")
+        steps_lbl.pack(anchor="w")
+        self.wrap_to(steps_lbl, self.acct_card, 60)
         self.acct_text = ctk.CTkTextbox(self.acct_form, height=90, fg_color=T["card2"], text_color=T["fg"],
                                         corner_radius=12, border_width=0,
                                         font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11))
@@ -6193,121 +6241,110 @@ class App:
                                      justify="left", wraplength=560)
         self.acct_err.pack(side="left", padx=14, fill="x", expand=True)
 
-        # chill & sleep
-        ch = self.card(f)
-        ch.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(ch, text="Chill mode", font=self.f_h2, text_color=T["fg"], anchor="w").pack(
-            fill="x", padx=22, pady=(16, 2))
-        ctk.CTkLabel(ch, text="A clean fullscreen screen with a big clock, the cover, live lyrics and a soft visualizer. "
-                     "The screen stays on while it's open. Open it with the Chill mode button, F11 or the tray menu; "
-                     "Esc or double-click closes it. Press L inside to switch between cover and lyrics view.",
-                     font=self.f_small, text_color=T["dim"], anchor="w", justify="left", wraplength=820).pack(
-            fill="x", padx=22)
-        row = ctk.CTkFrame(ch, fg_color="transparent")
-        row.pack(fill="x", padx=22, pady=(10, 4))
-        self.pill(row, "Open chill mode", self.toggle_chill, primary=True, icon="chill").pack(side="left")
-        ctk.CTkLabel(row, text="Start it by itself when I'm away for", font=self.f_body,
-                     text_color=T["dim"]).pack(side="left", padx=(24, 8))
-        idle_opts = {"Never": 0, "2 minutes": 2, "5 minutes": 5, "10 minutes": 10, "15 minutes": 15, "30 minutes": 30}
-        om = Dropdown(row, self, list(idle_opts), width=150, height=34,
-                      command=lambda v: self._set("chill_idle", idle_opts[v]))
-        om.set(next((k for k, v in idle_opts.items() if v == self.s["chill_idle"]), "Never"))
-        om.pack(side="left")
-        self.sw_awake = self.switch(ch, "Keep the screen on whenever music is playing",
-                                    lambda: (self._set("awake_playing", bool(self.sw_awake.get())), self._update_awake()))
-        self.sw_24h = self.switch(ch, "24-hour clock", lambda: self._set("clock_24h", bool(self.sw_24h.get())))
-        self.sw_notify = self.switch(ch, "Show a notification when the song changes (while the window is hidden)",
-                                     lambda: self._set("notify_track", bool(self.sw_notify.get())))
-        for sw, key in ((self.sw_awake, "awake_playing"), (self.sw_24h, "clock_24h"), (self.sw_notify, "notify_track")):
-            if self.s[key]:
-                sw.select()
-            sw.pack(anchor="w", padx=22, pady=4)
-        ctk.CTkLabel(ch, text="Sleep timer: click the moon in the player bar.", font=self.f_small,
-                     text_color=T["faint"], anchor="w").pack(fill="x", padx=22, pady=(4, 16))
+        S = self.set_section
+        R = self.set_row
 
-        # playback: crossfade + karaoke
-        pb = self.card(f)
-        pb.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(pb, text="Playback", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
-                                                                                            pady=(16, 2))
-        ctk.CTkLabel(pb, text="Crossfade: the end of a song blends smoothly into the next one, like a DJ mix.",
-                     font=self.f_small, text_color=T["dim"], anchor="w").pack(fill="x", padx=22, pady=(0, 8))
+        # playback
+        pb = S(f, "Playback", "now", "How songs flow into each other")
         cf_names = {"Off": 0, "3 s": 3, "6 s": 6, "10 s": 10, "15 s": 15}
-        self.cf_seg = self.segmented(pb, list(cf_names), lambda v: self._set("crossfade", cf_names[v]))
+        self.cf_seg = R(pb, "Crossfade", "The end of a song blends smoothly into the next one, like a DJ mix.",
+                        lambda m: self.segmented(m, list(cf_names), lambda v: self._set("crossfade", cf_names[v])),
+                        first=True)
         self.cf_seg.set(next((k for k, v in cf_names.items() if v == self.s.get("crossfade")), "6 s"))
-        self.cf_seg.pack(anchor="w", padx=22)
-        self.sw_karaoke = self.switch(pb, "Karaoke mode: takes the singer's voice out so you can sing along "
-                                          "(also on the Lyrics page)", lambda: self.set_karaoke(bool(self.sw_karaoke.get())))
-        if self.s.get("karaoke"):
-            self.sw_karaoke.select()
-        self.sw_karaoke.pack(anchor="w", padx=22, pady=(14, 16))
+        self.sw_karaoke = R(pb, "Karaoke mode", "Takes the singer's voice out so you can sing along. Also on the "
+                                                "Lyrics page.", self.onoff(lambda: self.set_karaoke(bool(self.sw_karaoke.get())),
+                                                                         self.s.get("karaoke")))
+        self.sw_auto = R(pb, "Autoplay", "Keep playing similar songs when the queue ends.",
+                         self.onoff(lambda: self._set("autoplay", bool(self.sw_auto.get())), self.s["autoplay"]))
+        self.sw_np = R(pb, "Open on Now Playing", "Start Audex on the Now Playing screen instead of Home.",
+                       self.onoff(lambda: self._set("start_page", "now" if self.sw_np.get() else "home"),
+                                   self.s.get("start_page") == "now"), last=True)
 
-        # app
-        card = self.card(f)
-        card.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(card, text="App", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
-                                                                                         pady=(16, 8))
-        self.sw_tray = self.switch(card, "Closing the window keeps it playing in the system tray",
-                                   lambda: self._set("close_to_tray", bool(self.sw_tray.get())))
-        self.sw_auto = self.switch(card, "Autoplay similar songs when the queue ends",
-                                   lambda: self._set("autoplay", bool(self.sw_auto.get())))
-        self.sw_rpc = self.switch(card, "Show what I'm listening to on Discord (album art, song, progress)",
-                                  lambda: (self._set("discord_rpc", bool(self.sw_rpc.get())), self._rpc_setup()))
-        for sw, key in ((self.sw_tray, "close_to_tray"), (self.sw_auto, "autoplay"), (self.sw_rpc, "discord_rpc")):
-            if self.s[key]:
-                sw.select()
-            sw.pack(anchor="w", padx=22, pady=4)
-        if not self._rpc_id():
-            self.sw_rpc.configure(state="disabled")
-        self.sw_autoupd = self.switch(card, "Update Audex automatically (downloads in the background, installs "
-                                            "on restart)", lambda: self._set("auto_update", bool(self.sw_autoupd.get())))
-        if self.s.get("auto_update", True):
-            self.sw_autoupd.select()
-        self.sw_autoupd.pack(anchor="w", padx=22, pady=4)
-        urow = ctk.CTkFrame(card, fg_color="transparent")
-        urow.pack(fill="x", padx=22, pady=(8, 0))
-        self.upd_btn = self.pill(urow, "Check for updates", lambda: self.check_update(manual=True), icon="refresh")
-        self.upd_btn.pack(side="left")
-        self.upd_lbl = ctk.CTkLabel(urow, text=self._update_text(), font=self.f_small, text_color=T["dim"], anchor="w")
-        self.upd_lbl.pack(side="left", padx=12)
-        ctk.CTkLabel(card, text=f"Data folder: {DATA_DIR}", font=self.f_small, text_color=T["faint"],
-                     anchor="w").pack(fill="x", padx=22, pady=(6, 16))
+        # overlay & visuals
+        ov = S(f, "Overlay & visuals", "overlay", "A mini player that floats over games and other apps")
+        R(ov, "Overlay", "Ctrl+Shift+O shows or hides it from anywhere, even in games.",
+          lambda m: self.pill(m, "Show / hide", self.toggle_overlay, primary=True, icon="overlay"), first=True)
+        self.ov_size = R(ov, "Size", "Or drag the overlay's edges to resize it.",
+                         lambda m: self.segmented(m, list(OVERLAY_SIZES), self.set_overlay_size))
+        self.ov_size.set(self.s.get("overlay_size", "Medium"))
+        self.ov_alpha = R(ov, "Opacity", "How see-through the overlay is.",
+                          lambda m: self.slider(m, 0.4, 1.0, lambda v: self.set_overlay_alpha(float(v)),
+                                                number_of_steps=12, width=200))
+        self.ov_alpha.set(self.s["overlay_alpha"])
+        self.sw_ovstart = R(ov, "Open with Audex", "Show the overlay when Audex starts.",
+                            self.onoff(lambda: self._set("overlay_on", bool(self.sw_ovstart.get())),
+                                        self.s["overlay_on"]))
+        self.sw_ovlyr = R(ov, "Lyrics in the overlay", "Show the current lyric line under the song.",
+                          self.onoff(lambda: (self._set("overlay_lyrics", bool(self.sw_ovlyr.get())), self._update_lyr()),
+                                      self.s["overlay_lyrics"]))
+        self.sw_viz = R(ov, "Spectrum visualizer", "Live bars that move with the music (uses about 1% CPU).",
+                        self.onoff(self._toggle_viz, self.s["visualizer"]), last=True)
+        self.set_note(ov, "Global hotkeys:  Ctrl+Shift+O overlay  ·  Ctrl+Shift+Space play / pause  ·  "
+                          "Ctrl+Shift+→ / ← next / previous  ·  media keys")
+
+        # chill & sleep
+        ch = S(f, "Chill mode & sleep", "chill", "A calm fullscreen clock, cover and live lyrics")
+        R(ch, "Chill mode", "Big clock, cover, live lyrics and a soft visualizer. F11 opens it; Esc or a double-click "
+                            "closes it, L switches cover / lyrics.",
+          lambda m: self.pill(m, "Open", self.toggle_chill, primary=True, icon="chill"), first=True)
+        idle_opts = {"Never": 0, "2 minutes": 2, "5 minutes": 5, "10 minutes": 10, "15 minutes": 15, "30 minutes": 30}
+        om = R(ch, "Start by itself", "Open chill mode when you've been away from the PC for a while.",
+               lambda m: Dropdown(m, self, list(idle_opts), width=150, height=34,
+                                  command=lambda v: self._set("chill_idle", idle_opts[v])))
+        om.set(next((k for k, v in idle_opts.items() if v == self.s["chill_idle"]), "Never"))
+        self.sw_awake = R(ch, "Keep the screen on", "While music is playing, the screen won't sleep.",
+                          self.onoff(lambda: (self._set("awake_playing", bool(self.sw_awake.get())),
+                                               self._update_awake()), self.s["awake_playing"]))
+        self.sw_24h = R(ch, "24-hour clock", "13:45 instead of 1:45 PM.",
+                        self.onoff(lambda: self._set("clock_24h", bool(self.sw_24h.get())), self.s["clock_24h"]))
+        self.sw_notify = R(ch, "Song change notifications", "A small Windows notification for each new song while "
+                                                            "Audex is hidden.",
+                           self.onoff(lambda: self._set("notify_track", bool(self.sw_notify.get())),
+                                       self.s["notify_track"]), last=True)
+        self.set_note(ch, "Sleep timer: click the moon in the player bar.")
 
         # downloads
-        card = self.card(f)
-        card.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(card, text="Downloads", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
-                                                                                               pady=(16, 2))
-        ctk.CTkLabel(card, text="Songs are saved as MP3 (256 kbps, with title, artist and cover art). Right-click a "
-                                "song → Download MP3, the ⬇ button in the player bar, or Ctrl+D.",
-                     font=self.f_small, text_color=T["dim"], anchor="w", justify="left",
-                     wraplength=760).pack(fill="x", padx=22, pady=(0, 8))
-        self.dl_dir_lbl = ctk.CTkLabel(card, text=self.download_dir(), font=self.f_body, text_color=T["fg"], anchor="w")
-        self.dl_dir_lbl.pack(fill="x", padx=22)
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=22, pady=(8, 18))
-        self.pill(row, "Change folder…", self.choose_download_dir, icon="download").pack(side="left")
-        self.pill(row, "Open folder", lambda: (os.makedirs(self.download_dir(), exist_ok=True),
-                                               open_in_folder(self.download_dir()))).pack(side="left", padx=8)
+        dl = S(f, "Downloads", "download", "MP3, 256 kbps, with title, artist and cover art")
+        self.dl_dir_lbl = R(dl, "Save songs to", self.download_dir(),
+                            lambda m: self.pill(m, "Change…", self.choose_download_dir, icon="download"),
+                            first=True, desc_ref=True)
+        R(dl, "Downloaded songs", "Right-click a song → Download MP3, the ⬇ button in the player bar, or Ctrl+D.",
+          lambda m: self.pill(m, "Open folder", lambda: (os.makedirs(self.download_dir(), exist_ok=True),
+                                                         open_in_folder(self.download_dir()))), last=True)
 
         # spotify
-        card = self.card(f)
-        card.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(card, text="Spotify sync", font=self.f_h2, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
-                                                                                                  pady=(16, 2))
-        ctk.CTkLabel(card, text="Bring your Spotify playlists over: paste a link and Audex finds every song on YouTube "
-                                "Music. With your account connected it becomes a real YouTube Music playlist, and songs "
-                                "you add on Spotify later are synced over every time Audex starts.",
-                     font=self.f_small, text_color=T["dim"], anchor="w", justify="left",
-                     wraplength=760).pack(fill="x", padx=22, pady=(0, 8))
-        self.sp_box = ctk.CTkFrame(card, fg_color="transparent")
-        self.sp_box.pack(fill="x", padx=22)
+        sp = S(f, "Spotify sync", "link", "Bring your Spotify playlists over")
+        R(sp, "Import a playlist", "Paste a Spotify link: Audex finds every song on YouTube Music. With your account "
+                                   "connected it becomes a real YouTube Music playlist.",
+          lambda m: self.pill(m, "Import…", lambda: self.import_spotify(), primary=True, icon="link"), first=True)
+        R(sp, "Keep in sync", "Songs you add on Spotify later are copied over every time Audex starts.",
+          lambda m: self.pill(m, "Sync now", lambda: self.sync_spotify(manual=True), icon="refresh"))
+        self.set_divider(sp)
+        self.sp_box = ctk.CTkFrame(sp, fg_color="transparent")
+        self.sp_box.pack(fill="x", padx=22, pady=(10, 18))
         self._refresh_spotify_ui()
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=22, pady=(8, 18))
-        self.pill(row, "Import from Spotify…", lambda: self.import_spotify(), primary=True,
-                  icon="link").pack(side="left")
-        self.pill(row, "Sync now", lambda: self.sync_spotify(manual=True), icon="refresh").pack(side="left", padx=8)
+
+        # app
+        ap2 = S(f, "App", "settings", None)
+        self.sw_tray = R(ap2, "Keep playing in the tray", "Closing the window keeps the music going in the system tray.",
+                         self.onoff(lambda: self._set("close_to_tray", bool(self.sw_tray.get())), self.s["close_to_tray"]),
+                         first=True)
+        self.sw_rpc = R(ap2, "Discord status", "Show what you're listening to on your Discord profile (cover, song, "
+                                               "progress).",
+                        self.onoff(lambda: (self._set("discord_rpc", bool(self.sw_rpc.get())), self._rpc_setup()),
+                                    self.s["discord_rpc"]))
+        if not self._rpc_id():
+            self.sw_rpc.configure(state="disabled")
+        self.sw_autoupd = R(ap2, "Automatic updates", "Downloads new versions in the background and installs them "
+                                                      "when you restart.",
+                            self.onoff(lambda: self._set("auto_update", bool(self.sw_autoupd.get())),
+                                        self.s.get("auto_update", True)))
+        self.upd_btn = R(ap2, "Version", "", lambda m: self.pill(m, "Check for updates",
+                                                                  lambda: self.check_update(manual=True), icon="refresh"))
+        self.upd_lbl = self._last_desc
+        self.upd_lbl.configure(text=self._update_text())
+        R(ap2, "Data folder", str(DATA_DIR), lambda m: self.pill(m, "Open", lambda: open_in_folder(str(DATA_DIR))),
+          last=True)
 
         # credits
         foot = ctk.CTkFrame(f, fg_color="transparent")
@@ -8724,12 +8761,12 @@ class App:
         self.update_ready = getattr(self, "update_ready", None)
         self.latest_build = getattr(self, "latest_build", None)
         if self.update_ready:
-            return f"Version: build {BUILD}  ·  update ready (build {self.latest_build}): restart to use it"
+            return f"Build {BUILD}  ·  update ready (build {self.latest_build}): restart to use it"
         if self.latest_build and self.latest_build > BUILD and FROZEN:
-            return f"Version: build {BUILD}  ·  build {self.latest_build} is out"
+            return f"Build {BUILD}  ·  build {self.latest_build} is out"
         if not FROZEN:
-            return "Version: running from source"
-        return f"Version: build {BUILD}" + ("  ·  up to date" if self.latest_build else "")
+            return "Running from source"
+        return f"Build {BUILD}" + ("  ·  up to date" if self.latest_build else "")
 
     def _refresh_update_ui(self):
         try:
