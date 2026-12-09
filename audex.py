@@ -6355,9 +6355,23 @@ class App:
         self._eq_sync_ui()
 
     def _page_settings(self, outer):
-        f = SmoothScroll(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
-                                   scrollbar_button_hover_color=T["hover"])
-        f.pack(fill="both", expand=True)
+        sc_ = SmoothScroll(outer, fg_color="transparent", scrollbar_button_color=T["card2"],
+                           scrollbar_button_hover_color=T["hover"])
+        sc_.pack(fill="both", expand=True)
+        # one centred column: on a big / maximised window the settings don't stretch edge to edge
+        f = ctk.CTkFrame(sc_, fg_color="transparent")
+        f.pack(fill="x")
+        MAXW = int(920 * self.sc)
+
+        def centre(e=None):
+            try:
+                w = sc_.winfo_width()
+                pad = max(0, (w - MAXW) // 2)
+                if f.pack_info().get("padx") != pad:
+                    f.pack_configure(padx=pad)
+            except tk.TclError:
+                pass
+        sc_.bind("<Configure>", lambda e=None: centre(), add="+")
         self.heading(f, "Settings").pack(fill="x")
 
         # appearance
@@ -6532,6 +6546,13 @@ class App:
         self.upd_lbl.configure(text=self._update_text())
         R(ap2, "Data folder", str(DATA_DIR), lambda m: self.pill(m, "Open", lambda: open_in_folder(str(DATA_DIR))),
           last=True)
+
+        # in a sensible order: accounts and syncing first, then how it sounds, then how it looks
+        order = [self.acct_card, sp, pb, dl, ap, ov, ch, ap2]
+        for card in order:
+            card.pack_forget()
+        for i, card in enumerate(order):
+            card.pack(fill="x", pady=(8 if i == 0 else 18, 0))
 
         # credits
         foot = ctk.CTkFrame(f, fg_color="transparent")
