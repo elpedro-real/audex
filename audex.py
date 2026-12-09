@@ -4908,7 +4908,7 @@ class App:
             except tk.TclError:
                 pass
             self._tip = None
-        if w is None or key == self.page:
+        if w is None or (key == self.page and not getattr(self, "_flow_compact", False)):
             return
         try:
             win, k = popup_window(self.root)
@@ -4948,6 +4948,16 @@ class App:
             tb.update_idletasks()
         x0 = self.tb_left.winfo_reqwidth() + 14
         x1 = W - self.tb_right.winfo_reqwidth() - 14
+        # not enough room for search: the open tab drops its name (it stays highlighted); back when there's space
+        compact = getattr(self, "_flow_compact", False)
+        if not compact and x1 - x0 < 170:
+            self._flow_compact = True
+            self._sync_nav()
+            return
+        if compact and x1 - x0 > 170 + 150:
+            self._flow_compact = False
+            self._sync_nav()
+            return
         if x1 - x0 < 120:
             self.tb_search.place_forget()
             return
@@ -4970,7 +4980,11 @@ class App:
                 return
             self._tb_wide = wide
             for b, label in ((self.btn_chill, "Chill"), (self.btn_ov, "Overlay")):
-                b.configure(text=label if wide else "", width=0 if wide else 36)
+                b.configure(text=label if wide else "", width=0 if wide else 36,
+                            corner_radius=(18 if wide else 12) if self.flow else 12)
+            if self.flow:
+                self.btn_lt.configure(corner_radius=18 if wide else 12)
+                self.btn_panel.configure(corner_radius=12)
             self._lt_ui()
         except (AttributeError, tk.TclError):
             pass
@@ -5055,8 +5069,9 @@ class App:
             self._nav_tip(None, None)
             for key, (b, ic, dot) in self.nav.items():
                 on = key == self.page or (key == "library" and self.page == "collection")
-                b.configure(text=(" " + self.nav_labels[key]) if on else "", width=0 if on else 38,
-                            corner_radius=17 if on else 12,
+                lab = on and not getattr(self, "_flow_compact", False)
+                b.configure(text=(" " + self.nav_labels[key]) if lab else "", width=0 if lab else 38,
+                            corner_radius=17 if lab else 12,
                             fg_color=T["accent"] if on else "transparent",
                             hover_color=mix(T["accent"], T["fg"], .15) if on else T["hover"],
                             text_color=T["on_accent"] if on else T["dim"],

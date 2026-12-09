@@ -59,6 +59,10 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
     <td><img src="docs/karaoke.png" alt="Karaoke mode"><p align="center"><sub><b>Karaoke mode</b> on the Lyrics page</sub></p></td>
   </tr>
   <tr>
+    <td><img src="docs/flow.png" alt="Flow layout"><p align="center"><sub><b>Flow layout</b>: top navigation, floating player</sub></p></td>
+    <td><img src="docs/flow-synthwave.png" alt="Flow layout in Synthwave"><p align="center"><sub><b>Flow</b> works with every theme</sub></p></td>
+  </tr>
+  <tr>
     <td colspan="2"><img src="docs/sakura.png" alt="Sakura theme with the overlay"><p align="center"><sub><b>Sakura theme</b> with the overlay in the corner</sub></p></td>
   </tr>
 </table>
