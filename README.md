@@ -87,52 +87,51 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 | Ctrl + Shift + O, Ctrl + Shift + Space | Overlay and play / pause from any app, even in games |
 
 <details>
-<summary><b>What's new</b></summary>
+<summary><b>What's new</b> (newest first)</summary>
 
+### 9 December 2026: Audex
 - **YTM Lite is now Audex**, with a new logo. Your settings, sign-in, library and history move over by themselves the first time you start it.
-- **Crossfade**: the end of a song blends smoothly into the next (Settings → Playback; 6 seconds by default).
+- **Crossfade**: songs blend into each other like a DJ mix (Settings → Playback, 3 to 15 seconds). Audex finds where a song's sound really ends (skipping fade-outs and silence), so the next song comes in while the old one is still playing.
 - **Karaoke mode**: lowers the lead vocal (and keeps the bass), from the Lyrics page or Settings → Playback.
 - **Listen together**: the *Together* button in the top bar. Start a session and share the code; friends who join hear exactly what you play, in sync, and their play / pause / skip / add-to-queue buttons control the session.
 - **Wrapped**: a new page with your top songs and artists, minutes listened, best streak and listening vibe for this month, this year or all time. *Save image* makes a story-sized picture to share.
 - **Spotify sync**: *Import from Spotify* (Library, Settings, or just paste a Spotify link into search). Audex finds every song on YouTube Music; with your account connected it becomes a real YouTube Music playlist, and new songs on the Spotify playlist sync over each time Audex starts.
 - **Automatic updates**: Audex checks for new versions, downloads them in the background and installs them when you restart (Settings → App).
 
-<br>
-
-- **Download songs as MP3**: right-click any song → *Download MP3*, press the ⬇ button in the player bar or **Ctrl+D**. Playlists and albums have a *Download* button (or right-click → *Download all as MP3*). Files are 256 kbps MP3s with title, artist, album and cover art, saved to `Downloads\Audex` (change it in Settings → Downloads). Click the "Saved" message to show the file.
+### 8 December 2026
+- **Download songs as MP3**: right-click any song → *Download MP3*, press the ⬇ button in the player bar or **Ctrl+D**. Playlists and albums have a *Download* button (or right-click → *Download all as MP3*). Files are 256 kbps MP3s with title, artist, album and cover art, saved to `Downloads\Audex` (change it in Settings → Downloads).
 - **Expired sign-in is detected**: if YouTube stops accepting your account, Audex says so and asks you to connect again, instead of showing "HTTP 401".
-- **Artist pages**: open any artist to see their top songs, albums, singles & EPs and similar artists, with Play / Shuffle / Radio. Get there from search, Home, a song's right-click menu ("Go to artist"), or by clicking the artist name in the player bar.
-- **Overlay sizes**: Small, Medium, Large or Huge (right-click the overlay or Settings), and drag its edges to resize it: the right edge for width, the bottom edge for height (thin it down to a slim bar with just the song, current lyric and controls). Text now fits whatever the size.
-- **Fixed: songs not playing when signed in** (it kept switching to the next song). Songs are now looked up without your account, which is what works; the account is only used when YouTube asks for it (age-restricted songs, bot checks). A song that fails to start is now counted as a failure, so it stops with a message after 3 instead of cycling through the queue. YouTube lyrics work again when signed in.
-- **Fewer antivirus false alarms**: the exe is now built with its own freshly compiled launcher and proper file details (name, version, author). If an antivirus still blocks the audio engine, Audex now says so and shows exactly which folder to allow, instead of silently not playing.
-- **Playback that won't start now explains itself**: a clear message for YouTube's bot check (VPNs / shared networks), region locks, unavailable songs and connection problems, and it stops after 3 failures instead of skipping through the whole queue. When you're signed in, song lookups use your account, which gets past most bot checks.
-- **Chill mode lyrics slide**: lines glide up smoothly and slowly with an eased start and stop (the next line starts moving just before it's sung, the old one fades away) instead of jumping.
-- **Settings no longer smears while scrolling**: the theme grid is drawn as one surface instead of 24 separate tiles.
-- **Liked songs** load again (with fallbacks if YouTube changes the page), and the ♥ button now likes the song on your YouTube Music account too when you're signed in.
-- **Logo**: crisp round edges at every size (no dark rim), and the same colourful logo in the taskbar and tray whatever the theme.
-- **Karaoke lyrics**: the word being sung lights up as the line plays, and lines fade smoothly as they pass (Lyrics page and Chill mode).
-- **Fixed**: the song timeline could show as full (e.g. after switching themes) or use a wrong length reported early in a stream.
-- **Fixed**: covers in long playlists (and on Home) could disappear after a while.
-- **Lyrics timing**: lyrics no longer run ahead while a song is loading or buffering, lyrics timed for a different version of a song (remix, sped up, longer intro) are shown without following along, and you can nudge the timing per song with **‹ Earlier / Later ›** on the Lyrics page or the **[** and **]** keys.
-- **No more smearing on Home**: the whole Home page is now drawn as one picture, so fast scrolling stays clean.
-- **Songs start faster**: stream lookups run inside the app on warm workers (no yt-dlp start-up per song), the song you click jumps the queue, and songs are looked up in the background as soon as you hover them.
-- **Cleaner visualizer everywhere**: smooth rounded bars mirrored from the centre, auto-gain so they use their full height, softer reflection; Chill mode's bars take their colour from the backdrop.
-- **Smoother**: eased, merged scrolling (no more smearing on fast scrolls), lighter Home cards, and no heavy redraws when minimizing, restoring or reopening from the tray (a maximized window stays maximized).
-- **New look**: rounded floating cards, a top bar with search everywhere (**Ctrl+K**), a sidebar you can shrink to icons, pinned playlists, and an optional right panel with the current song and what's up next.
-- **New Home**: a big *Featured for you* spotlight (Play now / Start radio / Chill mode), a two-column **Quick picks** grid and an *All* chip next to the moods.
-- **Lyrics show the next line** too: on Now Playing, in the overlay and in Chill mode.
-- **Fixed**: the visualizer on Now Playing stayed frozen when the window was maximized or fullscreen.
-- **Chill mode** (F11, the Chill mode button, or the tray menu): a clean fullscreen screen with a big clock, the cover on a blurred colour backdrop, live lyrics and a soft visualizer. Keeps the screen on, hides the mouse, drifts slowly so nothing burns into OLED screens. Press **L** for a big-lyrics view. It can also start by itself when you're away (Settings).
-- **Sleep timer** (moon button): stop in 15–90 minutes with a gentle fade-out, or at the end of the song.
-- **Start radio** from any song (right-click), **keep the screen on while playing**, optional song-change notifications.
-- **Home** with recommendations: *Mixed for you* and *Discover* (built from what you play), *Jump back in*, YouTube Music's own home shelves, and mood/genre chips.
-- **Lyrics like Spotify**: time-synced lyrics that light up and scroll with the song (click a line to jump there). The current line also shows on Now Playing and in the overlay. Lyrics come from YouTube Music, with LRCLIB as a backup.
-- **Cover art in every list**, a like (♥) button in the player bar, a cleaner sidebar.
-- **24 themes** (new: Cyberpunk, Vaporwave, Dracula, Nord, Rose Gold, Gold, Blood Moon, Ice, Midnight, Lime, Coral Reef, Sakura, Paper, Mint, Mono).
+- **Make YouTube Music playlists**: *Add to playlist* (song menu, player bar, queue), new playlists, save your queue as a playlist, remove songs, delete playlists. It all shows up on YouTube Music.
+- **Discord status**: "Listening to Audex" on your profile with the album art, song, artist and a live progress bar, plus a *Listen on YouTube Music* button.
+- **Artist pages**: top songs, albums, singles & EPs and similar artists, with Play / Shuffle / Radio. Open them from search, Home, a song's right-click menu ("Go to artist"), or by clicking the artist name in the player bar.
+- **Overlay sizes**: Small, Medium, Large or Huge (right-click the overlay or Settings), and drag its edges to resize it, down to a slim bar with just the song, current lyric and controls.
+- **Fixed**: the Now Playing visualizer could cover the upcoming lyric line in smaller windows.
+
+### 7 December 2026
+- **Fixed: songs not playing when signed in** (it kept switching to the next song). Songs are looked up without your account first; the account is only used when YouTube asks for it. A song that fails to start stops with a message after 3 tries instead of cycling through the queue.
+- **Fewer antivirus false alarms**: the exe is built with its own compiled launcher and proper file details. If an antivirus still blocks the audio engine, the app says so and shows which folder to allow.
+- **Playback that won't start explains itself**: clear messages for YouTube's bot check (VPNs / shared networks), region locks, unavailable songs and connection problems.
+- **Chill mode lyrics slide** smoothly between lines, and **Settings no longer smears** while scrolling.
+- **Liked songs** load again, and the ♥ button likes the song on your YouTube Music account too.
+- **Karaoke lyrics**: the word being sung lights up as the line plays, and lines fade smoothly as they pass.
+- **Lyrics timing**: no running ahead while loading, lyrics for a different version of a song aren't forced to follow along, and you can nudge the timing per song with **‹ Earlier / Later ›** or the **[** and **]** keys.
+- **Songs start faster**: stream lookups run inside the app, the song you click jumps the queue, and songs are looked up as soon as you hover them.
+- **New look**: rounded floating cards, a top bar with search everywhere (**Ctrl+K**), a sidebar you can shrink to icons, pinned playlists, and an optional right panel with what's up next.
+- **New Home**: a *Featured for you* spotlight, a **Quick picks** grid, *Mixed for you* and *Discover* (built from what you play), *Jump back in*, and mood/genre chips.
+- **Chill mode** (F11): a fullscreen screen with a big clock, the cover on a blurred backdrop, live lyrics and a soft visualizer. Keeps the screen on and can start by itself when you're away.
+- **Sleep timer** (moon button), **Start radio** from any song, **keep the screen on while playing**, song-change notifications.
+- **Synced lyrics like Spotify** that light up and scroll with the song (click a line to jump there), also on Now Playing and in the overlay.
+- **24 themes**, cover art in every list, a ♥ button in the player bar, and a new round app logo.
 - **Now Playing screen** with a big cover, blurred colour backdrop and a **real live spectrum visualizer**.
-- **Pro equalizer**: drag the points on the curve, live spectrum behind it, bass/treble shelves, preamp, stereo width, volume leveler, headphone crossfeed, save your own presets.
-- **Overlay**: a floating always-on-top mini player (Overlay button, Ctrl+M, tray menu or **Ctrl+Shift+O from anywhere**). Drag it, scroll to change volume, right-click for opacity.
-- **Global hotkeys**: Ctrl+Shift+Space play/pause, Ctrl+Shift+→/← next/previous, and keyboard media keys.
+- **Pro equalizer**: drag the points on the curve, live spectrum behind it, bass/treble, preamp, stereo width, volume leveler, headphone crossfeed, your own presets.
+- **Overlay**: a floating always-on-top mini player (Ctrl+M, or **Ctrl+Shift+O from anywhere**), and **global hotkeys** (Ctrl+Shift+Space play/pause, Ctrl+Shift+→/← next/previous, media keys).
+- **One file**: the whole app is a single exe, nothing to install.
+- **Fixed**: covers disappearing in long lists, a full or wrong-length song timeline, and smearing on Home while scrolling.
+
+### 6 December 2026: first release
+- Search songs, albums, artists and playlists, or paste any YouTube / YouTube Music link.
+- Play playlists and albums, save them to your library, and connect your YouTube Music account to see your own playlists.
+- Equalizer with presets, system tray, and keeps playing when the window is closed.
 
 </details>
 
