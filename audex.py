@@ -335,6 +335,9 @@ def draw_icon(name, color, size=24, scale=2):
         d.ellipse(box(.12, .18, .52, .56), fill=c)
         d.ellipse(box(.48, .18, .88, .56), fill=c)
         d.polygon([P(.14, .44), P(.86, .44), P(.5, .86)], fill=c)
+    elif name == "power":
+        d.arc(box(.2, .22, .8, .82), -50, 230, fill=c, width=w)
+        d.line([P(.5, .14), P(.5, .48)], fill=c, width=w)
     elif name == "check":
         d.line([P(.2, .52), P(.42, .74), P(.82, .28)], fill=c, width=w, joint="curve")
     elif name == "down":
@@ -1114,7 +1117,9 @@ def _menu_icon(label):
     """An icon for a menu entry, picked from its wording."""
     t = label.lower().strip("\u2605\u2022 \uff0b+")
     for keys, ic in ((("add to playlist", "new playlist", "save as playlist", "playlist"), "addlist"),
-                     (("play next",), "next"), (("shuffle",), "shuffle"), (("start radio", "radio"), "radio"),
+                     (("play next", "next"), "next"), (("previous",), "prev"), (("show audex",), "home"),
+                     (("quit",), "power"), (("chill",), "chill"),
+                     (("shuffle",), "shuffle"), (("start radio", "radio"), "radio"),
                      (("play", "resume"), "play"), (("pause",), "pause"),
                      (("add to queue", "queue"), "queue"),
                      (("add to playlist", "new playlist", "save as playlist"), "addlist"),
@@ -1261,6 +1266,31 @@ class PopMenu:
             pass
         self.t0 = time.time()
         fade_in(w)
+        if IS_WIN:
+            self._was_down = True   # ignore the press that opened it
+            w.after(60, self._poll_outside)
+
+    def _poll_outside(self):
+        """Windows: close on a mouse press anywhere outside the menu, also in other programs (the in-app
+        hooks only see clicks on Audex's own windows)."""
+        if PopMenu.current is not self:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            down = bool((u.GetAsyncKeyState(0x01) | u.GetAsyncKeyState(0x02) | u.GetAsyncKeyState(0x04)) & 0x8000)
+            if down and not self._was_down:
+                pt = wintypes.POINT()
+                u.GetCursorPos(ctypes.byref(pt))
+                x0, y0 = self.win.winfo_rootx(), self.win.winfo_rooty()
+                if not (x0 <= pt.x < x0 + self.W and y0 <= pt.y < y0 + self.H):
+                    self.close()
+                    return
+            self._was_down = down
+            self.win.after(40, self._poll_outside)
+        except (tk.TclError, AttributeError, OSError):
+            pass
 
     @classmethod
     def _install(cls, root):
@@ -8874,12 +8904,51 @@ class App:
             pystray.MenuItem("Previous", lambda i, it: post(("call", self.prev))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda i, it: post(("call", self.quit))))
+        if not IS_WIN:
+            TrayIcon = pystray.Icon
+        else:
+            app = self
+
+            class TrayIcon(pystray.Icon):
+                """Right-click opens Audex's own menu (the plain Windows one is kept for anything else)."""
+
+                def _on_notify(self, wparam, lparam):
+                    if lparam == 0x0205:   # WM_RBUTTONUP
+                        try:
+                            import ctypes
+                            from ctypes import wintypes
+                            pt = wintypes.POINT()
+                            ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+                            post(("call", lambda x=pt.x, y=pt.y: app.tray_menu(x, y)))
+                            return
+                        except Exception:
+                            log("tray menu failed\n" + traceback.format_exc())
+                    return super()._on_notify(wparam, lparam)
         try:
-            self.tray = pystray.Icon("audex", app_icon(64), APP, menu)
+            self.tray = TrayIcon("audex", app_icon(64), APP, menu)
             threading.Thread(target=self.tray.run, daemon=True).start()
         except Exception:
             log("tray failed\n" + traceback.format_exc())
             self.tray = None
+
+    def tray_menu(self, x, y):
+        cur = self.current()
+        entries = [("Show Audex", self.show_window), ("-", None)]
+        if cur:
+            entries += [(("Pause" if self.playing else "Play"), self.toggle), ("Next", self.next),
+                        ("Previous", self.prev), ("-", None)]
+        entries += [("Overlay", self.toggle_overlay), ("Chill mode", self.toggle_chill), ("-", None),
+                    ("Quit", self.quit)]
+        PopMenu(self, entries, x, y - 4)
+        m = PopMenu.current
+        if m and IS_WIN:   # the taskbar has focus; give it to the menu so Esc and clicks work right away
+            try:
+                import ctypes
+                u = ctypes.windll.user32
+                u.SetForegroundWindow(u.GetParent(m.win.winfo_id()) or m.win.winfo_id())
+                m.win.focus_force()
+            except Exception:
+                pass
 
     def show_window(self):
         self.root.deiconify()
