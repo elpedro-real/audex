@@ -4778,16 +4778,22 @@ class App:
     # ------------------------------------------------ layout
     def _build(self):
         r = self.root
-        r.configure(fg_color=T["shell"])
+        # "Flow" layout: navigation in a capsule in the top bar, full-width pages and a floating player dock
+        self.flow = self.s.get("layout") == "Flow"
+        r.configure(fg_color=T["bg"] if self.flow else T["shell"])
         r.grid_columnconfigure(0, weight=0)
         r.grid_columnconfigure(1, weight=1)
         r.grid_columnconfigure(2, weight=0)
         r.grid_rowconfigure(1, weight=1)
         self.sidebar = self.rpanel = None
         self._build_topbar()
-        self._build_sidebar()
-        self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=22, border_width=1, border_color=T["line"])
-        self.main.grid(row=1, column=1, sticky="nsew", pady=(0, 6))
+        if self.flow:
+            self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=0, border_width=0)
+            self.main.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(0, 2))
+        else:
+            self._build_sidebar()
+            self.main = ctk.CTkFrame(r, fg_color=T["bg"], corner_radius=22, border_width=1, border_color=T["line"])
+            self.main.grid(row=1, column=1, sticky="nsew", pady=(0, 6))
         self.pages = {}
         for name, builder in (("home", self._page_home), ("lyrics", self._page_lyrics),
                               ("now", self._page_now), ("search", self._page_search),
@@ -4810,35 +4816,52 @@ class App:
         r = self.root
         tb = self.topbar = ctk.CTkFrame(r, fg_color="transparent", height=50)
         tb.grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 8))
-        left = ctk.CTkFrame(tb, fg_color="transparent")
+        left = self.tb_left = ctk.CTkFrame(tb, fg_color="transparent")
         left.place(x=0, rely=0.5, anchor="w")
-        self.icon_btn(left, "sidebar", self.toggle_sidebar, size=18, box=34).pack(side="left", padx=(2, 10))
+        if not self.flow:
+            self.icon_btn(left, "sidebar", self.toggle_sidebar, size=18, box=34).pack(side="left", padx=(2, 10))
+        else:
+            ctk.CTkFrame(left, fg_color="transparent", width=6, height=1).pack(side="left")
         li = app_icon(96)
         ctk.CTkLabel(left, text="", image=ctk.CTkImage(li, li, size=(30, 30))).pack(side="left")
-        ctk.CTkLabel(left, text="AUDEX", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
-                     text_color=T["fg"]).pack(side="left", padx=(10, 8))
-        ctk.CTkButton(left, text=T["name"].upper(), height=24, width=0, corner_radius=7, border_width=1,
-                      border_color=T["line"], fg_color=T["side"], hover_color=T["hover"], text_color=T["dim"],
-                      font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11, weight="bold"),
-                      command=lambda: self.show("settings")).pack(side="left")
+        self.tb_word = ctk.CTkLabel(left, text="AUDEX", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
+                                    text_color=T["fg"])
+        self.tb_word.pack(side="left", padx=(10, 8))
+        if self.flow:
+            self._build_flow_nav(left)
+        else:
+            ctk.CTkButton(left, text=T["name"].upper(), height=24, width=0, corner_radius=7, border_width=1,
+                          border_color=T["line"], fg_color=T["side"], hover_color=T["hover"], text_color=T["dim"],
+                          font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11, weight="bold"),
+                          command=lambda: self.show("settings")).pack(side="left")
         # central search
-        box = ctk.CTkFrame(tb, fg_color=T["side"], corner_radius=14, border_width=1, border_color=T["line"],
-                           height=42, width=520)
-        box.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.42)
+        box = self.tb_search = ctk.CTkFrame(tb, fg_color=T["side"], corner_radius=21 if self.flow else 14,
+                                            border_width=1, border_color=T["line"], height=42, width=520)
+        if not self.flow:
+            box.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.42)
+        else:
+            box.pack_propagate(False)
         ctk.CTkLabel(box, text="", image=self.icon("search", T["faint"], 16), width=20).pack(side="left", padx=(14, 6))
-        ctk.CTkLabel(box, text="Ctrl K", font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11),
-                     text_color=T["dim"], fg_color=T["card2"], corner_radius=6, height=22, width=48).pack(
-            side="right", padx=10)
+        self.tb_hint = ctk.CTkLabel(box, text="Ctrl K", font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier",
+                                                                         size=11),
+                                    text_color=T["dim"], fg_color=T["card2"], corner_radius=6, height=22, width=48)
+        self.tb_hint.pack(side="right", padx=10)
         self.search_entry = ctk.CTkEntry(box, placeholder_text="Search songs, artists, playlists… or paste a link",
                                          height=36, border_width=0, fg_color=T["side"], text_color=T["fg"],
                                          placeholder_text_color=T["faint"], font=self.f_body)
         self.search_entry.pack(side="left", fill="x", expand=True, pady=3)
         self.search_entry.bind("<Return>", lambda e: (self.show("search"), self.do_search()))
-        right = ctk.CTkFrame(tb, fg_color="transparent")
+        right = self.tb_right = ctk.CTkFrame(tb, fg_color="transparent")
         right.place(relx=1.0, rely=0.5, anchor="e")
+        if self.flow:   # the sidebar's account status, as a dot
+            self.acct_badge = ctk.CTkLabel(right, text="", font=self.f_bold, text_color=T["faint"], width=20,
+                                           cursor="hand2")
+            self.acct_badge.pack(side="left", padx=(0, 8))
+            self.acct_badge.bind("<Button-1>", lambda e: self.go_page("settings"))
 
         def top_pill(text, icon, cmd):
-            return ctk.CTkButton(right, text=text, command=cmd, height=36, width=0, corner_radius=12, border_width=1,
+            return ctk.CTkButton(right, text=text, command=cmd, height=36, width=0,
+                                 corner_radius=18 if self.flow else 12, border_width=1,
                                  border_color=T["line"], fg_color=T["side"], hover_color=T["hover"],
                                  text_color=T["fg"], font=self.f_bold, image=self.icon(icon, T["dim"], 16))
         self.btn_lt = top_pill("Together", "together", lambda: self.together_menu())
@@ -4851,13 +4874,98 @@ class App:
         self.btn_ov.pack(side="left", padx=(0, 8))
         self.btn_panel = self.icon_btn(right, "panel", self.toggle_panel, size=18, box=36,
                                        color=T["accent"] if self.s["panel_on"] else T["dim"])
-        self.btn_panel.configure(border_width=1, border_color=T["line"], fg_color=T["side"], corner_radius=12)
+        self.btn_panel.configure(border_width=1, border_color=T["line"], fg_color=T["side"],
+                                 corner_radius=18 if self.flow else 12)
         self.btn_panel.pack(side="left")
+
+    FLOW_NAV = (("home", "Home", "home"), ("now", "Now Playing", "now"), ("lyrics", "Lyrics", "lyrics"),
+                ("search", "Search", "search"), ("library", "Library", "library"), ("queue", "Queue", "queue"),
+                ("eq", "Studio EQ", "eq"), ("wrapped", "Wrapped", "wrapped"), ("settings", "Settings", "settings"))
+
+    def _build_flow_nav(self, master):
+        """Flow layout: the pages as a glowing capsule in the top bar; the open page shows its name."""
+        cap = self.flow_nav = ctk.CTkFrame(master, fg_color=mix(T["side"], T["accent"], .05), corner_radius=22,
+                                           border_width=1, border_color=mix(T["line"], T["accent"], .35), height=44)
+        cap.pack(side="left", padx=(14, 0))
+        self.nav, self.nav_labels = {}, {}
+        for key, label, ic in self.FLOW_NAV:
+            b = ctk.CTkButton(cap, text="", width=38, height=34, corner_radius=12, font=self.f_bold,
+                              fg_color="transparent", hover_color=T["hover"], text_color=T["dim"],
+                              image=self.icon(ic, T["dim"], 18), command=lambda k=key: self.go_page(k))
+            b.pack(side="left", padx=(5 if key == "home" else 1, 5 if key == "settings" else 1), pady=4)
+            self.nav[key] = (b, ic, None)
+            self.nav_labels[key] = label
+            b.bind("<Enter>", lambda e, k=key, w=b: self._nav_tip(w, k), add="+")
+            b.bind("<Leave>", lambda e: self._nav_tip(None, None), add="+")
+        self.pins = None
+
+    def _nav_tip(self, w, key):
+        """Small rounded label under an icon-only tab."""
+        old = getattr(self, "_tip", None)
+        if old:
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
+        if w is None or key == self.page:
+            return
+        try:
+            win, k = popup_window(self.root)
+            f = (FONT, -int(12 * self.sc), "bold")
+            c = tk.Canvas(win, bg=k, highlightthickness=0, bd=0)
+            c.pack()
+            t = c.create_text(0, 0, text=self.nav_labels[key], fill=T["fg"], font=f, anchor="nw")
+            x0, y0, x1, y1 = c.bbox(t)
+            W, H = x1 - x0 + int(20 * self.sc), y1 - y0 + int(12 * self.sc)
+            c.configure(width=W, height=H)
+            c._img = ImageTk.PhotoImage(round_card(W, H, H // 2, T["card2"], mix(T["card2"], T["fg"], .14), k))
+            c.tag_lower(c.create_image(0, 0, image=c._img, anchor="nw"))
+            c.coords(t, (W - (x1 - x0)) // 2, (H - (y1 - y0)) // 2)
+            x = w.winfo_rootx() + w.winfo_width() // 2 - W // 2
+            y = w.winfo_rooty() + w.winfo_height() + 8
+            win.geometry(f"{W}x{H}+{x}+{y}")
+            win.deiconify()
+            fade_in(win)
+            self._tip = win
+            self.root.after(2500, lambda: self._tip is win and self._nav_tip(None, None))
+        except tk.TclError:
+            pass
+
+    def _fit_flow_search(self):
+        tb = self.topbar
+        tb.update_idletasks()
+        W = tb.winfo_width()
+        if W < 50:
+            return
+        # the wordmark goes first when space is short, so search always has room
+        word = W >= 1240
+        if bool(self.tb_word.winfo_manager()) != word:
+            if word:
+                self.tb_word.pack(side="left", padx=(10, 8), after=self.tb_word.master.winfo_children()[1])
+            else:
+                self.tb_word.pack_forget()
+            tb.update_idletasks()
+        x0 = self.tb_left.winfo_reqwidth() + 14
+        x1 = W - self.tb_right.winfo_reqwidth() - 14
+        if x1 - x0 < 120:
+            self.tb_search.place_forget()
+            return
+        w = min(460, x1 - x0)
+        if abs(self.tb_search.cget("width") - w) > 1:
+            self.tb_search.configure(width=w)
+            if w < 230:
+                self.tb_hint.pack_forget()
+            elif not self.tb_hint.winfo_manager():
+                self.tb_hint.pack(side="right", padx=10, before=self.search_entry)
+        self.tb_search.place(x=x0 + max(0, (x1 - x0 - 460) // 2), rely=0.5, anchor="w")
 
     def _fit_topbar(self):
         """Labels on the top-right pills only when there's room; otherwise just their icons."""
         try:
-            wide = self.topbar.winfo_width() >= 1240
+            if self.flow:
+                self._fit_flow_search()
+            wide = self.topbar.winfo_width() >= (1480 if self.flow else 1240)
             if getattr(self, "_tb_wide", None) == wide:
                 return
             self._tb_wide = wide
@@ -4943,6 +5051,18 @@ class App:
         self.later("home-draw", 120, self.render_home)
 
     def _sync_nav(self):
+        if getattr(self, "flow", False):
+            self._nav_tip(None, None)
+            for key, (b, ic, dot) in self.nav.items():
+                on = key == self.page or (key == "library" and self.page == "collection")
+                b.configure(text=(" " + self.nav_labels[key]) if on else "", width=0 if on else 38,
+                            corner_radius=17 if on else 12,
+                            fg_color=T["accent"] if on else "transparent",
+                            hover_color=mix(T["accent"], T["fg"], .15) if on else T["hover"],
+                            text_color=T["on_accent"] if on else T["dim"],
+                            image=self.icon(ic, T["on_accent"] if on else T["dim"], 18))
+            self.root.after_idle(self._fit_flow_search)
+            return
         for key, (b, ic, dot) in self.nav.items():
             on = key == self.page or (key == "library" and self.page == "collection")
             b.configure(fg_color=mix(T["side"], T["fg"], .07) if on else "transparent",
@@ -4957,12 +5077,15 @@ class App:
         if self.rpanel:
             self.rpanel.destroy()
             self.rpanel = None
+        lp = 10 if self.flow else 0
         if not self.s["panel_on"]:
-            self.main.grid_configure(padx=(0, 12))
+            self.main.grid_configure(padx=(lp, 12))
             return
-        self.main.grid_configure(padx=(0, 6))
-        p = self.rpanel = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=20, border_width=1,
-                                       border_color=T["line"], width=284)
+        self.main.grid_configure(padx=(lp, 6))
+        p = self.rpanel = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=26 if self.flow else 20,
+                                       border_width=1,
+                                       border_color=mix(T["line"], T["accent"], .3) if self.flow else T["line"],
+                                       width=284)
         p.grid(row=1, column=2, sticky="nse", padx=(0, 12), pady=(0, 6))
         p.pack_propagate(False)
         sec = ctk.CTkFont(family=HEAD, size=11, weight="bold")
@@ -6181,9 +6304,16 @@ class App:
         self.heading(f, "Settings").pack(fill="x")
 
         # appearance
-        ap = self.set_section(f, "Theme", "wrapped", "Colours for the whole app, the overlay and chill mode")
+        ap = self.set_section(f, "Look", "wrapped", "Layout and colours for the whole app, the overlay and chill mode")
         ap.pack_configure(pady=(8, 0))
-        ctk.CTkFrame(ap, fg_color="transparent", height=4, corner_radius=0).pack(fill="x", padx=22)
+        self.layout_seg = self.set_row(
+            ap, "Layout", "Classic: sidebar on the left.  Flow: navigation in the top bar, full-width pages and a "
+                          "floating player. Every theme works with both.",
+            lambda m: self.segmented(m, ["Classic", "Flow"], self.set_layout), first=True)
+        self.layout_seg.set(self.s.get("layout", "Classic"))
+        self.set_divider(ap)
+        ctk.CTkLabel(ap, text="Theme", font=self.f_bold, text_color=T["fg"], anchor="w").pack(fill="x", padx=22,
+                                                                                            pady=(12, 4))
         # drawn on one canvas: 24 tiles as separate widgets smeared badly while scrolling on Windows
         tc = self.theme_canvas = tk.Canvas(ap, bg=T["card"], highlightthickness=0, bd=0, height=10)
         tc.pack(fill="x", padx=16, pady=(0, 16))
@@ -6436,14 +6566,19 @@ class App:
 
     # ------------------------------------------------ player bar
     def _build_player(self):
-        p = self.player = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=22, border_width=1,
-                                       border_color=T["line"], height=86)
-        p.grid(row=2, column=0, columnspan=3, sticky="ew", padx=12, pady=(6, 12))
+        if self.flow:   # a floating dock with a soft accent edge
+            p = self.player = ctk.CTkFrame(self.root, fg_color=mix(T["side"], T["accent"], .05), corner_radius=32,
+                                           border_width=1, border_color=mix(T["line"], T["accent"], .5), height=86)
+            p.grid(row=2, column=0, columnspan=3, sticky="ew", padx=26, pady=(8, 16))
+        else:
+            p = self.player = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=22, border_width=1,
+                                           border_color=T["line"], height=86)
+            p.grid(row=2, column=0, columnspan=3, sticky="ew", padx=12, pady=(6, 12))
         p.grid_propagate(False)
         p.pack_propagate(False)
 
         left = ctk.CTkFrame(p, fg_color="transparent")
-        left.place(x=14, rely=0.5, anchor="w")
+        left.place(x=18 if self.flow else 14, rely=0.5, anchor="w")
         self.cover = ctk.CTkLabel(left, text="", width=56, height=56, cursor="hand2")
         self.cover.pack(side="left")
         self.cover.bind("<Button-1>", lambda e: self.show("now"))
@@ -6566,6 +6701,14 @@ class App:
     def after_idle_theme(self, name):
         # rebuild outside the click handler (the clicked tile gets destroyed by the rebuild)
         self.root.after(10, lambda: self.apply_theme(name))
+
+    def set_layout(self, name):
+        if name == self.s.get("layout", "Classic"):
+            return
+        self.s["layout"] = name
+        self.save_settings()
+        self.apply_theme(self.s["theme"])
+        self.toast(f"Layout: {name}")
 
     def apply_theme(self, name):
         if name not in THEMES:
@@ -7073,7 +7216,7 @@ class App:
 
     # ------------------------------------------------ account
     def refresh_account_badge(self):
-        small = self.s["sidebar_small"]
+        small = self.s["sidebar_small"] or getattr(self, "flow", False)
         expired = self.authed and getattr(self, "auth_expired", False)
         self.acct_badge.configure(text=("!" if expired else "●" if self.authed else "○") if small else
                                   ("!  Sign-in expired" if expired else
@@ -9133,7 +9276,7 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
             "eq_crossfeed": False, "eq_custom": {}, "theme": "Neon", "visualizer": True,
             "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "home",
             "overlay_lyrics": True, "history": [], "chill_view": "cover", "chill_idle": 0,
-            "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False,
+            "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False, "layout": "Classic",
             "panel_on": False, "lyr_offsets": {}, "overlay_size": "Medium", "overlay_w": None,
             "overlay_h": None,
             "discord_rpc": True, "discord_app_id": "", "download_dir": None, "crossfade": 6, "karaoke": False, "auto_update": True,
@@ -9628,6 +9771,16 @@ def screenshot_tour(outdir):
         (100, lambda: app.apply_theme("Aurora")),
         (100, lambda: app.show("library")),
         (2000, lambda: shot("theme-aurora")),
+        (100, lambda: app.set_layout("Flow")),
+        (100, lambda: app.load_home(force=True)),
+        (100, lambda: app.show("home")),
+        (10000, lambda: shot("flow-home")),
+        (100, lambda: app.show("now")),
+        (4000, lambda: shot("flow-now")),
+        (100, lambda: app.apply_theme("Synthwave")),
+        (100, lambda: app.show("library")),
+        (2500, lambda: shot("flow-synthwave")),
+        (100, lambda: app.set_layout("Classic")),
         (100, lambda: (app.apply_preset("Flat"), app.apply_theme("Neon"))),
         (100, app.toggle_overlay),
         (100, lambda: log("handles after tour: " + gui_handles())),
