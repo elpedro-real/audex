@@ -32,6 +32,8 @@ pub(crate) struct Ov {
     pub on: bool,
     builder: Option<ViewportBuilder>,
     pub(super) hwnd: isize,
+    /// the zoom the window's min / max size was last set for
+    limits_z: f32,
     created: bool,
     applied: bool,
     size: Vec2,
@@ -189,7 +191,7 @@ impl App {
         let (w, h, pos) = self.ov_geometry();
         if !self.x.ov.created {
             self.x.ov.created = true;
-            self.x.ov.builder = Some(ViewportBuilder::default().with_title(OV_TITLE).with_decorations(false).with_transparent(true)
+            self.x.ov.builder = Some(ViewportBuilder::default().with_title(OV_TITLE).with_decorations(false).with_transparent(false)
                 .with_always_on_top().with_taskbar(false).with_resizable(true)
                 .with_visible(self.x.ov.on && !cfg!(windows)).with_inner_size([w, h]).with_position(pos));
             if !cfg!(windows) {
@@ -210,7 +212,7 @@ impl App {
         if cfg!(windows) {
             if !self.x.tb.created {
                 self.x.tb.created = true;
-                self.x.tb.builder = Some(ViewportBuilder::default().with_title(TB_TITLE).with_decorations(false).with_transparent(true)
+                self.x.tb.builder = Some(ViewportBuilder::default().with_title(TB_TITLE).with_decorations(false).with_transparent(false)
                     .with_always_on_top().with_taskbar(false).with_resizable(false).with_visible(false).with_active(false)
                     .with_inner_size([300.0, 40.0]).with_position(pos2(0.0, 0.0)));
             }
@@ -254,10 +256,23 @@ impl App {
         let p = self.pal;
         let z = self.ov_zoom();
         let now = core::now();
+        // dragging an edge can't make it smaller than its contents fit (or silly big)
+        if self.x.ov.limits_z != z {
+            self.x.ov.limits_z = z;
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(320.0 * z, 64.0 * z)));
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(vec2(1100.0 * z, 124.0 * z)));
+        }
         // what the user did to the window: resized it (edges) or moved it
         let (ir, or, k, down) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect,
                                                i.viewport().native_pixels_per_point.unwrap_or(1.0), i.pointer.any_down()));
         if let Some(ir) = ir {
+            // ended up outside the limits anyway (an old saved size, the system ignoring them): put it back
+            let (lo, hi) = (vec2(320.0 * z, 64.0 * z), vec2(1100.0 * z, 124.0 * z));
+            let fit = ir.size().clamp(lo, hi);
+            if (fit - ir.size()).length() > 1.0 && now > self.x.ov.settle {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(fit));
+                self.x.ov.settle = now + 0.3;
+            }
             if now > self.x.ov.settle {
                 let sz = ir.size();
                 if (sz.x - self.x.ov.size.x).abs() > 1.5 {

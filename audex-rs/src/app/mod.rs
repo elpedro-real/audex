@@ -312,9 +312,11 @@ impl eframe::App for Shell {
         a.frame(ctx);
     }
 
-    /// Transparent, so the overlay's and taskbar player's rounded corners show what's behind them.
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
+    /// The card colour: whatever a resize uncovers before the next frame looks like the window, not a hole.
+    /// (The overlay's and taskbar player's rounded corners come from their window shape.)
+    fn clear_color(&self, v: &egui::Visuals) -> [f32; 4] {
+        let c = self.0.try_lock().map_or(v.panel_fill, |a| a.pal.card);
+        egui::Rgba::from(c).to_array()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
