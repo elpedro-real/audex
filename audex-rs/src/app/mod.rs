@@ -2,6 +2,7 @@
 
 pub mod win;
 mod account;
+mod overlay;
 mod settings;
 mod stubs;
 mod widgets;
@@ -215,6 +216,11 @@ pub(crate) struct Extra {
     pub own: std::collections::HashSet<String>,
     pub link_text: String,
     pub dialog: Option<Dialog>,
+    pub ov: overlay::Ov,
+    pub tb: overlay::Tb,
+    pub ppp: f32,
+    pub screen: egui::Vec2,
+    pub me: Option<std::sync::Weak<parking_lot::Mutex<App>>>,
 }
 
 type DialogCb = Box<dyn FnOnce(&mut App, String) + Send>;
@@ -246,6 +252,7 @@ pub struct Shell(pub Arc<parking_lot::Mutex<App>>);
 impl Shell {
     pub fn new(cc: &eframe::CreationContext, listener: Option<std::net::TcpListener>) -> Shell {
         let app = Arc::new(parking_lot::Mutex::new(App::new(cc, listener)));
+        app.lock().x.me = Some(Arc::downgrade(&app));
         let a2 = app.clone();
         std::thread::Builder::new().name("tick".into()).spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -266,6 +273,11 @@ impl eframe::App for Shell {
         let mut a = self.0.lock();
         a.last_frame = core::now();
         a.frame(ctx);
+    }
+
+    /// Transparent, so the overlay's and taskbar player's rounded corners show what's behind them.
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -410,6 +422,9 @@ impl App {
             }
         }
         app.check_sign_in();
+        app.x.ov.on = app.s.bool("overlay_on");
+        app.x.tb.on = app.s.bool("taskbar_on");
+        app.update_viz();
         app
     }
 
@@ -439,9 +454,10 @@ impl App {
 
     fn show_window(&self) {
         win::show_window(self.hwnd);
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        for c in [egui::ViewportCommand::Visible(true), egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] {
+            self.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, c);
+        }
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     fn tray_cmd(&mut self, c: win::Cmd) {
@@ -463,6 +479,7 @@ impl App {
             j(self);
         }
         self.handle_events();
+        self.tb_tick();
         let playing = !self.paused && !self.idle;
         win::set_state(playing, self.current().is_some());
         // keep the PC awake while playing (if asked) or in Chill mode
@@ -517,9 +534,12 @@ impl App {
     fn lyr_nudge(&mut self, _d: f64) {}
     fn download(&mut self, _items: &[Item]) {}
 
-    // placeholders until the overlay / taskbar player / Chill mode land
-    fn toggle_overlay(&mut self) {}
-    fn toggle_taskbar(&mut self) {}
+    /// Playback position for lyrics (with this song's offset, once offsets land).
+    fn lyr_pos(&self) -> f64 {
+        self.pos
+    }
+
+    // placeholder until Chill mode lands
     fn toggle_chill(&mut self) {}
 
     fn vol_step(&mut self, d: f64) {
@@ -549,12 +569,7 @@ impl App {
         if p == Page::Library && self.x.lib_tab == 1 && self.authed && self.my_playlists.is_none() {
             self.refresh_account_library();
         }
-        let want_viz = p == Page::Now;
-        if want_viz != self.viz_on {
-            self.viz_on = want_viz;
-            self.send(Cmd::Viz(want_viz));
-            self.send(Cmd::Af(mpv::af_chain(&self.s, want_viz)));
-        }
+        self.update_viz();
     }
 
     // ------------------------------------------------------------------ playback
@@ -1445,13 +1460,45 @@ impl App {
         let right = Rect::from_min_max(pos2(sr.right() + 12.0, full.top()), full.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(Align::Center)));
         let on = self.s.bool("panel_on");
-        if self.icon_btn(&mut child, ph::SIDEBAR, 18.0, if on { p.accent } else { p.dim }, 36.0, "Now playing panel").clicked() {
+        if self.top_pill(&mut child, ph::SIDEBAR, "Now playing panel", false, if on { p.accent } else { p.dim }).clicked() {
             self.s.set("panel_on", json!(!on));
             self.s.save();
         }
-        if !self.authed {
-            child.label(RichText::new("Not signed in").font(body(12.0)).color(p.faint));
+        child.add_space(8.0);
+        // labels on the pills only when there's room; otherwise just their icons
+        let wide = full.width() >= 1240.0;
+        let ov = self.x.ov.on;
+        if self.top_pill(&mut child, ph::PICTURE_IN_PICTURE, "Overlay", wide, if ov { p.accent } else { p.dim }).clicked() {
+            self.toggle_overlay();
         }
+        child.add_space(8.0);
+        if self.top_pill(&mut child, ph::COFFEE, "Chill", wide, if self.chill { p.accent } else { p.dim }).clicked() {
+            self.toggle_chill();
+        }
+        child.add_space(8.0);
+        let tg = self.together_label();
+        if self.top_pill(&mut child, ph::USERS_THREE, &tg, true, if self.together_on() { p.accent } else { p.dim }).clicked() {
+            self.together_menu();
+        }
+    }
+
+    fn top_pill(&self, ui: &mut Ui, glyph: &str, label: &str, show_label: bool, icon_col: Color32) -> Response {
+        let p = self.pal;
+        let g = show_label.then(|| one_line(ui, label, bold(13.0), p.fg, 200.0));
+        let w = g.as_ref().map_or(36.0, |g| g.size().x + 16.0 + 12.0 + 6.0 + 14.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+        ui.painter().rect(r, 12.0, if resp.hovered() { p.hover } else { p.side }, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        match g {
+            Some(g) => {
+                ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, glyph, icon_font(16.0, false), icon_col);
+                ui.painter().galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, p.fg);
+            }
+            None => {
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0, false), icon_col);
+            }
+        }
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if show_label { resp } else { resp.on_hover_text(label) }
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -2355,7 +2402,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title_set = title;
         }
-        if matches!(self.page, Page::Lyrics | Page::Now) && self.current().is_some() {
+        if (matches!(self.page, Page::Lyrics | Page::Now) || (self.x.ov.on && self.s.bool("overlay_lyrics"))) && self.current().is_some() {
             self.load_lyrics();
         }
         if self.home_state == 0 && self.page == Page::Home {
@@ -2435,6 +2482,7 @@ impl App {
             });
         });
         self.show_dialog(ctx);
+        self.overlay_windows(ctx);
         // toast
         if let Some((text, until)) = self.toast.clone() {
             if core::now() > until {

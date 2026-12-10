@@ -32,9 +32,13 @@ mod imp {
     const WM_BALLOON: u32 = WM_APP + 2;
     const WM_TIP: u32 = WM_APP + 3;
     const WM_AWAKE: u32 = WM_APP + 4;
+    const WM_POPUP: u32 = WM_APP + 5;
+
+    type MenuCb = Box<dyn FnOnce(usize) + Send>;
 
     #[derive(Default)]
     struct Shared {
+        popup: Option<(Vec<String>, Option<usize>, MenuCb)>,
         tip: String,
         title: String,
         text: String,
@@ -131,6 +135,30 @@ mod imp {
         fire(c);
     }
 
+    unsafe fn popup_now(h: HWND) {
+        let Some((items, checked, cb)) = SHARED.lock().popup.take() else {
+            return;
+        };
+        let m = CreatePopupMenu();
+        for (i, t) in items.iter().enumerate() {
+            if t == "-" {
+                AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            } else {
+                let w = wide(t);
+                AppendMenuW(m, MF_STRING | if checked == Some(i) { MF_CHECKED } else { 0 }, i + 1, w.as_ptr());
+            }
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(h);
+        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, std::ptr::null());
+        PostMessageW(h, WM_NULL, 0, 0);
+        DestroyMenu(m);
+        if id > 0 {
+            cb(id as usize - 1);
+        }
+    }
+
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match m {
             WM_TRAY => {
@@ -177,6 +205,10 @@ mod imp {
                 if let Some(c) = c {
                     fire(c);
                 }
+                0
+            }
+            WM_POPUP => {
+                popup_now(h);
                 0
             }
             _ if m as isize == TASKBAR_CREATED.load(Ordering::Relaxed) && m != 0 => {
@@ -323,6 +355,118 @@ mod imp {
     pub fn is_visible(hwnd: isize) -> bool {
         hwnd == 0 || unsafe { IsWindowVisible(hwnd as HWND) != 0 && IsIconic(hwnd as HWND) == 0 }
     }
+
+    /// A native right-click menu at the pointer ("-" = separator); `cb` gets the chosen index.
+    /// Shown by the tray thread, so it works from any window. False when there's no tray thread.
+    pub fn popup(items: Vec<String>, checked: Option<usize>, cb: Box<dyn FnOnce(usize) + Send>) -> bool {
+        if !running() {
+            return false;
+        }
+        SHARED.lock().popup = Some((items, checked, cb));
+        post(WM_POPUP);
+        true
+    }
+
+    /// One of our own top-level windows, by title.
+    pub fn find(title: &str) -> isize {
+        let t = wide(title);
+        unsafe {
+            let mut h = FindWindowW(std::ptr::null(), t.as_ptr());
+            let me = windows_sys::Win32::System::Threading::GetCurrentProcessId();
+            while !h.is_null() {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, &mut pid);
+                if pid == me {
+                    return h as isize;
+                }
+                h = FindWindowExW(std::ptr::null_mut(), h, std::ptr::null(), t.as_ptr());
+            }
+        }
+        0
+    }
+
+    /// Show / hide without taking the focus, stay above everything (incl. the taskbar); move/size if given (pixels).
+    pub fn place(hwnd: isize, rect: Option<(i32, i32, i32, i32)>, show: Option<bool>) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let mut f = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            let (x, y, w, h) = rect.unwrap_or((0, 0, 0, 0));
+            if rect.is_none() {
+                f |= SWP_NOMOVE | SWP_NOSIZE;
+            }
+            match show {
+                Some(true) => f |= SWP_SHOWWINDOW,
+                Some(false) => f |= SWP_HIDEWINDOW,
+                None => {}
+            }
+            SetWindowPos(hwnd as HWND, HWND_TOPMOST, x, y, w, h, f);
+        }
+    }
+
+    /// Never take the focus from the app you're in, and stay out of Alt+Tab.
+    pub fn no_activate(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize);
+        }
+    }
+
+    pub fn rect_of(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        (hwnd != 0 && unsafe { GetWindowRect(hwnd as HWND, &mut r) } != 0).then_some((r.left, r.top, r.right, r.bottom))
+    }
+
+    /// Where the taskbar is: (rect, left edge of the clock / tray area, light theme, widgets button shown).
+    pub fn taskbar_info() -> Option<((i32, i32, i32, i32), Option<i32>, bool, bool)> {
+        unsafe {
+            let cls = wide("Shell_TrayWnd");
+            let tb = FindWindowW(cls.as_ptr(), std::ptr::null());
+            if tb.is_null() {
+                return None;
+            }
+            let r = rect_of(tb as isize)?;
+            let tn = wide("TrayNotifyWnd");
+            let n = FindWindowExW(tb, std::ptr::null_mut(), tn.as_ptr(), std::ptr::null());
+            let tray_left = rect_of(n as isize).filter(|r2| r.0 < r2.0 && r2.0 < r.2 && r2.2 - r2.0 > 40).map(|r2| r2.0);
+            let hk = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+            let light = hk.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+                .and_then(|k| k.get_value::<u32, _>("SystemUsesLightTheme")).is_ok_and(|v| v == 1);
+            let widgets = hk.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced")
+                .and_then(|k| k.get_value::<u32, _>("TaskbarDa")).map_or(true, |v| v != 0);
+            Some((r, tray_left, light, widgets))
+        }
+    }
+
+    /// A game or video is fullscreen: the taskbar is hidden, so the taskbar player hides too.
+    pub fn fullscreen_app_in_front() -> bool {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                return false;
+            }
+            let mut buf = [0u16; 64];
+            let n = GetClassNameW(fg, buf.as_mut_ptr(), 64);
+            let cls = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+            if ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&cls.as_str()) {
+                return false;
+            }
+            let Some(r) = rect_of(fg as isize) else { return false };
+            let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) == 0 {
+                return false;
+            }
+            let m = mi.rcMonitor;
+            r.0 <= m.left && r.1 <= m.top && r.2 >= m.right && r.3 >= m.bottom
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -344,6 +488,23 @@ mod imp {
     pub fn hide_window(_h: isize) {}
     pub fn is_visible(_h: isize) -> bool {
         true
+    }
+    pub fn popup(_i: Vec<String>, _c: Option<usize>, _cb: Box<dyn FnOnce(usize) + Send>) -> bool {
+        false
+    }
+    pub fn find(_t: &str) -> isize {
+        0
+    }
+    pub fn place(_h: isize, _r: Option<(i32, i32, i32, i32)>, _s: Option<bool>) {}
+    pub fn no_activate(_h: isize) {}
+    pub fn rect_of(_h: isize) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+    pub fn taskbar_info() -> Option<((i32, i32, i32, i32), Option<i32>, bool, bool)> {
+        None
+    }
+    pub fn fullscreen_app_in_front() -> bool {
+        false
     }
 }
 

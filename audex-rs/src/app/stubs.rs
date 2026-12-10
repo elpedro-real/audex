@@ -13,8 +13,9 @@ impl App {
     pub(super) fn download_collection(&mut self, _it: &crate::ytm::Item) {}
     pub(super) fn sync_spotify(&mut self, _manual: bool) {}
     pub(super) fn spotify_links_ui(&mut self, _ui: &mut Ui) {}
-    pub(super) fn set_overlay_size(&mut self, _n: &str) {}
-    pub(super) fn update_viz(&mut self) {}
+    pub(super) fn together_label(&self) -> String { "Together".into() }
+    pub(super) fn together_on(&self) -> bool { false }
+    pub(super) fn together_menu(&mut self) {}
     pub(super) fn rpc_setup(&mut self) {}
     pub(super) fn update_text(&self) -> String { String::new() }
     pub(super) fn apply_update(&mut self) {}
