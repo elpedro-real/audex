@@ -3,6 +3,7 @@
 pub mod win;
 mod account;
 mod chill;
+mod crossfade;
 mod overlay;
 mod settings;
 mod stubs;
@@ -219,6 +220,7 @@ pub(crate) struct Extra {
     pub dialog: Option<Dialog>,
     pub ov: overlay::Ov,
     pub chill: chill::Chill,
+    pub cf: crossfade::Cf,
     pub tb: overlay::Tb,
     pub ppp: f32,
     pub screen: egui::Vec2,
@@ -516,6 +518,7 @@ impl App {
         self.quitting = true;
         self.flush_play();
         self.save();
+        self.cf_stop();
         self.send(Cmd::Quit);
         win::keep_awake(false);
         win::remove();
@@ -857,6 +860,7 @@ impl App {
                     self.paused = st.paused;
                     self.idle = st.idle;
                     self.loading = st.loading || st.buffering;
+                    self.cf_status(&st);
                 }
                 Event::Viz(v) => {
                     for (i, x) in v.iter().enumerate().take(10) {

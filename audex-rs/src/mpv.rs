@@ -56,6 +56,9 @@ impl Mpv {
         .collect();
         base.push(format!("--input-ipc-server={path}"));
         base.push(format!("--volume={volume}"));
+        if let Ok(ao) = std::env::var("AUDEX_MPV_AO") {
+            base.push(format!("--ao={ao}")); // tests / machines without a sound device
+        }
         if name.is_empty() {
             base.push(format!("--log-file={}", core::data("mpv.log").display()));
         }
@@ -418,5 +421,187 @@ fn run(mut m: Mpv, rx: Receiver<Cmd>, out: Sender<Event>, wake: impl Fn()) {
     if let Err(e) = res {
         let _ = out.send(Event::Fatal(format!("Lost connection to mpv: {e}")));
         wake();
+    }
+}
+
+// ------------------------------------------------------------------------------------------- crossfade
+
+/// Crossfade helper: a second mpv that takes over the *end* of the song that's finishing and fades it out,
+/// while the main player starts the next song. It loads the stream paused exactly at the hand-over point,
+/// so the switch is seamless; then `go()` unpauses it and the fade runs on its own thread.
+pub struct Ghost {
+    pub vid: String,
+    pub at: f64,
+    pub gen: u64,
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Ghost {
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(url: String, ua: String, at: f64, vol: f64, secs: f64, af: String, vid: String, gen: u64) -> Ghost {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        let (ready, started, dead) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (r, s, d) = (ready.clone(), started.clone(), dead.clone());
+        std::thread::Builder::new().name("crossfade".into()).spawn(move || {
+            let mut mpv = None;
+            let res: Result<(), String> = (|| {
+                let m = mpv.insert(Mpv::start("-xf", vol.round() as i64)?);
+                m.request(json!(["set_property", "pause", true]))?;
+                if !af.is_empty() {
+                    m.request(json!(["set_property", "af", af]))?;
+                }
+                let mut opts = format!("start={at:.2},ytdl=no");
+                if !ua.is_empty() {
+                    opts += &format!(",user-agent=%{}%{}", ua.len(), ua);
+                }
+                m.request(json!(["loadfile", url, "replace", -1, opts]))?;
+                if !m.ok() {
+                    m.request(json!(["set_property", "start", format!("{at:.2}")]))?;
+                    m.request(json!(["loadfile", url, "replace"]))?;
+                }
+                let t0 = Instant::now();
+                while !d.load(SeqCst) && t0.elapsed() < Duration::from_secs(15) {
+                    let p = m.get("time-pos")?.as_f64();
+                    if p.is_some_and(|p| (p - at).abs() < 1.0) && !m.get("seeking")?.as_bool().unwrap_or(false) {
+                        r.store(true, SeqCst);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if !r.load(SeqCst) {
+                    return Ok(());
+                }
+                while !d.load(SeqCst) && !s.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if d.load(SeqCst) {
+                    return Ok(());
+                }
+                m.request(json!(["set_property", "pause", false]))?;
+                let t0 = Instant::now();
+                while !d.load(SeqCst) {
+                    let k = t0.elapsed().as_secs_f64() / secs.max(0.5);
+                    if k >= 1.0 {
+                        break;
+                    }
+                    m.request(json!(["set_property", "volume", (vol * (k * std::f64::consts::FRAC_PI_2).cos() * 10.0).round() / 10.0]))?;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(())
+            })();
+            if let Err(e) = res {
+                log(format!("crossfade helper failed: {e}"));
+            }
+            d.store(true, SeqCst);
+            if let Some(mut m) = mpv {
+                m.quit();
+            }
+        }).ok();
+        Ghost { vid, at, gen, ready, started, dead }
+    }
+
+    pub fn go(&self) {
+        self.started.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn stop(&self) {
+        self.dead.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn is_started(&self) -> bool {
+        self.started.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn is_dead(&self) -> bool {
+        self.dead.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Where a song's sound really ends: the start of its fade-out tail / closing silence (None = at the end).
+/// Scans the last 30 s with ffmpeg's silencedetect inside mpv, as fast as it can (about a second).
+pub fn sound_end(url: &str, ua: &str, dur: f64) -> Option<f64> {
+    let mpv = core::find_exe("mpv")?;
+    if dur <= 0.0 {
+        return None;
+    }
+    let logf = std::env::temp_dir().join(format!("audex-tail-{}-{:?}.log", std::process::id(), std::thread::current().id()));
+    let mut c = core::command(&mpv);
+    c.args(["--no-config", "--ao=null", "--ao-null-untimed", "--no-video", "--ytdl=no", "--audio-display=no"])
+        .arg(format!("--start={:.1}", (dur - 30.0).max(0.0)))
+        .arg(format!("--log-file={}", logf.display()))
+        .args(["--af=lavfi=[silencedetect=n=-32dB:d=0.6]", "--msg-level=all=no,ffmpeg=v", "--terminal=yes"]);
+    if !ua.is_empty() {
+        c.arg(format!("--user-agent={ua}"));
+    }
+    c.arg(url).stdin(std::process::Stdio::null());
+    let r = crate::resolve::run_with_timeout(c, 25);
+    let mut text = String::new();
+    match r {
+        Ok((_, o, e)) => {
+            text += &String::from_utf8_lossy(&o);
+            text += &String::from_utf8_lossy(&e);
+        }
+        Err(e) => {
+            log(format!("crossfade: couldn't scan the song's ending: {e}"));
+            let _ = std::fs::remove_file(&logf);
+            return None;
+        }
+    }
+    text += &std::fs::read_to_string(&logf).unwrap_or_default();
+    let _ = std::fs::remove_file(&logf);
+    silence_end(&text, dur)
+}
+
+pub fn silence_end(text: &str, dur: f64) -> Option<f64> {
+    static RE: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"silence_(start|end): (-?[\d.]+)").unwrap());
+    let mut end = None;
+    for c in RE.captures_iter(text) {
+        let Ok(t) = c[2].parse::<f64>() else { continue };
+        if &c[1] == "start" {
+            end = Some(t);
+        } else if t < dur - 0.8 {
+            end = None; // the quiet part ended: the music came back, so that wasn't the ending
+        }
+    }
+    end.filter(|e| dur - 25.0 <= *e && *e < dur - 0.3)
+}
+
+#[cfg(test)]
+mod xf_tests {
+    #[test]
+    fn silence() {
+        let t = "[ffmpeg] silencedetect: silence_start: 150.2\n[ffmpeg] silence_end: 151.0\n[ffmpeg] silence_start: 176.5\n";
+        assert_eq!(super::silence_end(t, 180.0), Some(176.5));
+        assert_eq!(super::silence_end("", 180.0), None);
+        assert_eq!(super::silence_end("silence_start: 179.9", 180.0), None);
+    }
+}
+
+#[cfg(test)]
+mod xf_live {
+    #[test]
+    fn scan_file() {
+        let Ok(f) = std::env::var("AUDEX_TAIL") else { return };
+        let e = super::sound_end(&f, "", 180.0);
+        eprintln!("end = {e:?}");
+        assert!(e.is_some_and(|e| (e - 170.0).abs() < 1.0));
+        let g = super::Ghost::spawn(f, String::new(), 160.0, 50.0, 2.0, String::new(), "x".into(), 1);
+        let t = std::time::Instant::now();
+        while !g.is_ready() && t.elapsed().as_secs() < 8 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        eprintln!("ready after {:?}", t.elapsed());
+        assert!(g.is_ready());
+        g.go();
+        let t = std::time::Instant::now();
+        while !g.is_dead() && t.elapsed().as_secs() < 8 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        eprintln!("faded out after {:?}", t.elapsed());
+        assert!(g.is_dead());
     }
 }

@@ -14,6 +14,7 @@ impl App {
     pub(super) fn sync_spotify(&mut self, _manual: bool) {}
     pub(super) fn spotify_links_ui(&mut self, _ui: &mut Ui) {}
     pub(super) fn together_label(&self) -> String { "Together".into() }
+    pub(super) fn lt_follower(&self) -> bool { false }
     pub(super) fn together_on(&self) -> bool { false }
     pub(super) fn together_menu(&mut self) {}
     pub(super) fn rpc_setup(&mut self) {}
