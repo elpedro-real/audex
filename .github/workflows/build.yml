@@ -102,9 +102,7 @@ jobs:
           n=$(git rev-list --count HEAD)
           echo "$n" > version.txt   # plain number: what installed copies compare against
           v="v1.$((n - 59))"         # what people see (keep in step with VERSION_START in audex.py)
-          notes="Download **Audex.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Audex $v, built from ${GITHUB_SHA::7}.
-
-**Audex-Rust-preview.exe** is the new Rust version, still being built: much faster and lighter, but not every feature is in yet. It uses the same settings, library and sign-in as Audex.exe."
+          notes="Download **Audex.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Audex $v, built from ${GITHUB_SHA::7}. **Audex-Rust-preview.exe** is the new Rust version, still being built: much faster and lighter, but not every feature is in yet. It uses the same settings, library and sign-in as Audex.exe."
           if gh release view latest >/dev/null 2>&1; then
             # update in place: there is never a moment without a release, and version.txt goes up last so
             # installed copies only see the new version once its exe is there
