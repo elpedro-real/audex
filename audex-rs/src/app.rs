@@ -1,0 +1,2206 @@
+//! The window: Classic layout (top bar, sidebar, page, Now playing panel, player bar).
+
+use crate::core::{self, Settings};
+use crate::images::{sized, Images};
+use crate::lyrics::{self, Lyrics};
+use crate::mpv::{self, Cmd, Engine, Event};
+use crate::resolve::Resolver;
+use crate::theme::{mix, Pal, THEMES};
+use crate::ytm::{self, Artist, Collection, Item, Shelf, Yt};
+use crossbeam_channel::{Receiver, Sender};
+use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
+use egui_phosphor::regular as ph;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+type Job = Box<dyn FnOnce(&mut App) + Send>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Home,
+    Now,
+    Lyrics,
+    Search,
+    Library,
+    Queue,
+    Eq,
+    Wrapped,
+    Settings,
+    Collection,
+    Artist,
+}
+
+const NAV: [(Page, &str, &str); 9] = [
+    (Page::Home, "Home", ph::HOUSE),
+    (Page::Now, "Now Playing", ph::DISC),
+    (Page::Lyrics, "Lyrics", ph::MICROPHONE_STAGE),
+    (Page::Search, "Search", ph::MAGNIFYING_GLASS),
+    (Page::Library, "Library", ph::BOOKS),
+    (Page::Queue, "Queue", ph::QUEUE),
+    (Page::Eq, "Studio EQ", ph::SLIDERS),
+    (Page::Wrapped, "Wrapped", ph::CHART_BAR),
+    (Page::Settings, "Settings", ph::GEAR),
+];
+
+pub const EQ_PRESETS: [(&str, [f64; 10], f64, f64); 18] = [
+    ("Flat", [0., 0., 0., 0., 0., 0., 0., 0., 0., 0.], 0., 0.),
+    ("Bass Boost", [6., 7., 6., 3., 0.5, 0., 0., 0., 0., 0.], 5., 0.),
+    ("Bass Boost+", [9., 10., 8., 4., 0., -1., 0., 0., 1., 1.], 8., 1.),
+    ("Sub Bass", [12., 10., 5., 1., 0., 0., 0., 0., 0., 0.], 4., 0.),
+    ("Bass Reducer", [-8., -7., -5., -2., -0.5, 0., 0., 0., 0., 0.], 0., 0.),
+    ("Treble Boost", [0., 0., 0., 0., 0., 1., 3., 5., 7., 8.], 0., 2.),
+    ("Vocal", [-3., -3., -2., 1., 4., 5., 4., 2., 0., -1.], 0., 0.),
+    ("Rock", [6., 5., 3., 1., -1., -1., 1., 3., 5., 6.], 2., 1.),
+    ("Pop", [-1., 2., 4., 5., 3., 0., -1., -1., 0., 1.], 1., 1.),
+    ("Electronic", [7., 6., 2., 0., -2., 1., 0., 2., 5., 6.], 3., 1.),
+    ("Hip-Hop", [7., 6., 3., 3., -1., -1., 1., -1., 2., 3.], 4., 0.),
+    ("Jazz", [3., 2., 1., 2., -1., -1., 0., 1., 2., 3.], 0., 1.),
+    ("Classical", [4., 3., 2., 1., -1., -1., 0., 2., 3., 4.], 0., 0.),
+    ("Acoustic", [4., 4., 3., 1., 2., 2., 3., 3., 3., 2.], 0., 0.),
+    ("Loudness", [7., 5., 1., 0., -2., -1., 0., 2., 5., 6.], 3., 2.),
+    ("Car", [6., 5., 3., 0., -1., 0., 1., 2., 3., 3.], 4., 1.),
+    ("Headphones", [4., 3., 1., 0., -1., 0., 1., 2., 3., 2.], 2., 0.),
+    ("Late Night", [2., 2., 1., 0., 0., 0., 0., 0., 0., -1.], 1., -2.),
+];
+
+pub fn explain_play_error(err: &str) -> Option<String> {
+    let e = err.to_lowercase();
+    let s = if e.contains("not a bot") || e.contains("confirm you") || e.contains("sign in to confirm") {
+        "YouTube wants to confirm you're not a bot (common on VPNs and shared networks). Turn off any VPN/proxy, or connect your account in Settings."
+    } else if e.contains("not available in your country") || e.contains("blocked it in your country") {
+        "This song isn't available in your country."
+    } else if e.contains("private video") || e.contains("video unavailable") || e.contains("removed") {
+        "This song is unavailable on YouTube."
+    } else if e.contains("age") && (e.contains("confirm your age") || e.contains("age-restricted")) {
+        "This song is age-restricted: connect your account in Settings to play it."
+    } else if ["getaddrinfo", "name resolution", "timed out", "connection", "network is unreachable", "ssl", "certificate"].iter().any(|x| e.contains(x)) {
+        "Can't reach YouTube: check your internet connection, firewall or antivirus."
+    } else if e.contains("403") {
+        "YouTube refused the stream (403). Try again in a moment; if it keeps happening, turn off any VPN."
+    } else {
+        return None;
+    };
+    Some(s.into())
+}
+
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+fn body(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+fn icon_font(size: f32, fill: bool) -> FontId {
+    if fill { FontId::new(size, FontFamily::Name("fill".into())) } else { FontId::proportional(size) }
+}
+
+/// One line of text cut with "…" to fit.
+fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat::simple(font, color));
+    job.wrap = egui::text::TextWrapping { max_width: max_w.max(4.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    ui.fonts(|f| f.layout_job(job))
+}
+
+fn paint_line(ui: &Ui, pos: egui::Pos2, text: &str, font: FontId, color: Color32, max_w: f32) -> Rect {
+    let g = one_line(ui, text, font, color, max_w);
+    let r = Rect::from_min_size(pos, g.size());
+    ui.painter().galley(pos, g, color);
+    r
+}
+
+#[derive(Default)]
+struct PlayRec {
+    item: Item,
+    started: f64,
+    listened: f64,
+}
+
+pub struct App {
+    s: Settings,
+    pal: Pal,
+    yt: Arc<Yt>,
+    authed: bool,
+    res: Resolver,
+    eng: Option<Engine>,
+    events: Receiver<Event>,
+    jobs_tx: Sender<Job>,
+    jobs: Receiver<Job>,
+    img: Images,
+    ctx: egui::Context,
+
+    page: Page,
+    back: Vec<Page>,
+
+    queue: Vec<Item>,
+    index: isize,
+    pos: f64,
+    dur: f64,
+    paused: bool,
+    idle: bool,
+    loading: bool,
+    seek_drag: Option<f64>,
+    vol_drag: bool,
+    muted: bool,
+    load_token: u64,
+    load_wait: Option<(u64, f64, String)>,
+    radio_loading: Option<String>,
+    pending_next: bool,
+    shuffle_next: Option<usize>,
+    fails: u32,
+    rec: Option<PlayRec>,
+    last_pos: f64,
+
+    query: String,
+    search_for: String,
+    search_kind: &'static str,
+    results: Vec<Item>,
+    searching: bool,
+    search_token: u64,
+    focus_search: bool,
+
+    home: Vec<Shelf>,
+    home_state: u8, // 0 not loaded, 1 loading, 2 done
+    coll: Option<Collection>,
+    coll_loading: bool,
+    artist: Option<Artist>,
+    artist_loading: bool,
+    my_playlists: Option<Vec<Item>>,
+
+    lyr: Option<(String, Option<Lyrics>)>,
+    lyr_loading: Option<String>,
+    lyr_follow: bool,
+
+    viz: [f32; 10],
+    viz_on: bool,
+    toast: Option<(String, f64)>,
+    sleep_at: Option<f64>,
+    sleep_eos: bool,
+    fade_step: Option<(u32, f64)>,
+    wrapped_period: &'static str,
+    eq_dirty: Option<f64>,
+    title_set: String,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, listener: Option<std::net::TcpListener>) -> App {
+        let ctx = cc.egui_ctx.clone();
+        egui_extras_fonts(&ctx);
+        let s = Settings::load();
+        let pal = Pal::of(&s.str("theme"));
+        apply_style(&ctx, &pal);
+        let (ev_tx, events) = crossbeam_channel::unbounded();
+        let (jobs_tx, jobs) = crossbeam_channel::unbounded::<Job>();
+        let signed = Yt::signed_in();
+        let authed = signed.is_some();
+        let yt = Arc::new(signed.unwrap_or_else(Yt::anon));
+        let mut app = App {
+            pal,
+            yt,
+            authed,
+            res: Resolver::new(),
+            eng: None,
+            events,
+            jobs_tx: jobs_tx.clone(),
+            jobs,
+            img: Images::new(ctx.clone()),
+            ctx: ctx.clone(),
+            page: if s.str("start_page") == "now" { Page::Now } else { Page::Home },
+            back: vec![],
+            queue: vec![],
+            index: -1,
+            pos: 0.0,
+            dur: 0.0,
+            paused: true,
+            idle: true,
+            loading: false,
+            seek_drag: None,
+            vol_drag: false,
+            muted: false,
+            load_token: 0,
+            load_wait: None,
+            radio_loading: None,
+            pending_next: false,
+            shuffle_next: None,
+            fails: 0,
+            rec: None,
+            last_pos: 0.0,
+            query: String::new(),
+            search_for: String::new(),
+            search_kind: "songs",
+            results: vec![],
+            searching: false,
+            search_token: 0,
+            focus_search: false,
+            home: vec![],
+            home_state: 0,
+            coll: None,
+            coll_loading: false,
+            artist: None,
+            artist_loading: false,
+            my_playlists: None,
+            lyr: None,
+            lyr_loading: None,
+            lyr_follow: true,
+            viz: [0.0; 10],
+            viz_on: false,
+            toast: None,
+            sleep_at: None,
+            sleep_eos: false,
+            fade_step: None,
+            wrapped_period: "month",
+            eq_dirty: None,
+            title_set: String::new(),
+            s,
+        };
+        // the player
+        let vol = app.s.i64("volume");
+        let wake = ctx.clone();
+        match mpv::Mpv::start("main", vol) {
+            Ok(m) => {
+                let e = Engine::start(m, ev_tx, move || wake.request_repaint());
+                let _ = e.tx.send(Cmd::Af(mpv::af_chain(&app.s, false)));
+                app.eng = Some(e);
+            }
+            Err(e) => {
+                core::log(format!("mpv failed: {e}"));
+                app.toast(&e, 15.0);
+            }
+        }
+        // a second start of the app brings this window forward
+        if let Some(l) = listener {
+            let tx = jobs_tx.clone();
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                for conn in l.incoming().flatten() {
+                    let mut buf = [0u8; 16];
+                    let n = std::io::Read::read(&mut &conn, &mut buf).unwrap_or(0);
+                    if &buf[..n] == b"show" {
+                        let _ = tx.send(Box::new(|a: &mut App| a.show_window()));
+                        c.request_repaint();
+                    }
+                }
+            });
+        }
+        // put back the last queue
+        if let Some(q) = app.s.get("last_queue").as_array() {
+            app.queue = q.iter().filter_map(Item::from_value).collect();
+            let i = app.s.i64("last_index");
+            app.index = if (0..app.queue.len() as i64).contains(&i) { i as isize } else { -1 };
+        }
+        // screenshot tours / tests: AUDEX_PAGE=search AUDEX_SEARCH="daft punk"
+        if let Ok(q) = std::env::var("AUDEX_SEARCH") {
+            app.query = q;
+            if let Ok(k) = std::env::var("AUDEX_SEARCH_KIND") {
+                app.search_kind = match k.as_str() { "videos" => "videos", "albums" => "albums", "artists" => "artists", "playlists" => "playlists", _ => "songs" };
+            }
+            app.do_search();
+        }
+        if let Ok(pg) = std::env::var("AUDEX_PAGE") {
+            if let Some((p, _, _)) = NAV.iter().find(|(_, l, _)| l.to_lowercase().replace(' ', "") == pg.to_lowercase()) {
+                app.go(*p);
+            }
+        }
+        app
+    }
+
+    // ------------------------------------------------------------------ background work
+    fn task<T: Send + 'static>(&self, work: impl FnOnce(Arc<Yt>) -> Result<T, String> + Send + 'static,
+                               done: impl FnOnce(&mut App, Result<T, String>) + Send + 'static) {
+        let tx = self.jobs_tx.clone();
+        let yt = self.yt.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = work(yt);
+            let _ = tx.send(Box::new(move |a: &mut App| done(a, r)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn send(&self, c: Cmd) {
+        if let Some(e) = &self.eng {
+            let _ = e.tx.send(c);
+        }
+    }
+
+    fn toast(&mut self, text: &str, secs: f64) {
+        self.toast = Some((text.to_string(), core::now() + secs));
+        self.ctx.request_repaint();
+    }
+
+    fn show_window(&self) {
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn save(&mut self) {
+        self.s.set("last_queue", Value::Array(self.queue.iter().take(300).map(Item::to_value).collect()));
+        self.s.set("last_index", json!(self.index));
+        self.s.save();
+    }
+
+    fn go(&mut self, p: Page) {
+        if self.page != p {
+            self.back.push(self.page);
+            if self.back.len() > 30 {
+                self.back.remove(0);
+            }
+        }
+        self.page = p;
+        if p == Page::Home && self.home_state == 0 {
+            self.load_home();
+        }
+        if p == Page::Library && self.authed && self.my_playlists.is_none() {
+            self.my_playlists = Some(vec![]);
+            self.task(|yt| yt.library_playlists(), |a, r| match r {
+                Ok(l) => a.my_playlists = Some(l),
+                Err(e) => core::log(format!("library failed: {e}")),
+            });
+        }
+        let want_viz = p == Page::Now;
+        if want_viz != self.viz_on {
+            self.viz_on = want_viz;
+            self.send(Cmd::Viz(want_viz));
+            self.send(Cmd::Af(mpv::af_chain(&self.s, want_viz)));
+        }
+    }
+
+    // ------------------------------------------------------------------ playback
+    fn current(&self) -> Option<&Item> {
+        if self.index >= 0 { self.queue.get(self.index as usize) } else { None }
+    }
+
+    fn up_next(&self, n: usize) -> Vec<(usize, Item)> {
+        let from = (self.index + 1).max(0) as usize;
+        (from..self.queue.len().min(from + n)).map(|j| (j, self.queue[j].clone())).collect()
+    }
+
+    fn flush_play(&mut self) {
+        if let Some(r) = self.rec.take() {
+            if r.listened >= 30.0 {
+                let row = json!({"t": r.started as i64, "s": r.listened as i64, "id": r.item.id, "title": r.item.title,
+                                 "artist": r.item.artist, "thumb": r.item.thumb});
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(core::data("plays.jsonl")) {
+                    let _ = writeln!(f, "{row}");
+                }
+            }
+        }
+    }
+
+    fn play_now(&mut self, it: &Item) {
+        self.queue = vec![it.clone()];
+        self.play_index(0);
+    }
+
+    fn play_list(&mut self, list: &[Item], i: usize) {
+        self.queue = list.iter().filter(|x| x.is_song()).cloned().collect();
+        let id = &list[i].id;
+        let j = self.queue.iter().position(|x| &x.id == id).unwrap_or(0);
+        self.play_index(j);
+    }
+
+    fn enqueue(&mut self, it: &Item, next: bool) {
+        if next && self.index >= 0 {
+            self.queue.insert(self.index as usize + 1, it.clone());
+        } else {
+            self.queue.push(it.clone());
+        }
+        self.toast(if next { "Playing next" } else { "Added to queue" }, 2.0);
+        self.prefetch();
+        if self.index < 0 {
+            self.play_index(self.queue.len() - 1);
+        }
+    }
+
+    fn play_index(&mut self, i: usize) {
+        if i >= self.queue.len() {
+            return;
+        }
+        self.flush_play();
+        self.index = i as isize;
+        let t = self.queue[i].clone();
+        self.rec = Some(PlayRec { item: t.clone(), started: core::now(), listened: 0.0 });
+        self.start_track(&t.id);
+        self.pos = 0.0;
+        self.last_pos = 0.0;
+        self.dur = core::secs(&t.dur);
+        self.paused = false;
+        self.loading = true;
+        // history
+        let mut h: Vec<Value> = self.s.get("history").as_array().cloned().unwrap_or_default();
+        h.retain(|x| x["id"].as_str() != Some(&t.id));
+        let mut rec = Item { kind: "song".into(), ..t.clone() };
+        rec.svid.clear();
+        h.insert(0, rec.to_value());
+        h.truncate(60);
+        self.s.set("history", Value::Array(h));
+        self.save();
+        if self.s.bool("autoplay") && self.queue.len() - i <= 2 {
+            self.fetch_radio();
+        }
+        self.prefetch();
+        self.load_lyrics();
+    }
+
+    fn start_track(&mut self, vid: &str) {
+        self.load_token += 1;
+        let token = self.load_token;
+        if let Some(hit) = self.res.get(vid) {
+            self.send(Cmd::Load { url: hit.url, ua: hit.ua, direct: true });
+            self.load_wait = None;
+        } else if self.res.available() {
+            self.load_wait = Some((token, core::now() + 12.0, vid.to_string()));
+            let tx = self.jobs_tx.clone();
+            let ctx = self.ctx.clone();
+            self.res.resolve(vid, 0, Some(Box::new(move |r| {
+                let _ = tx.send(Box::new(move |a: &mut App| a.loaded(token, r)));
+                ctx.request_repaint();
+            })));
+        } else {
+            self.send(Cmd::Load { url: format!("https://music.youtube.com/watch?v={vid}"), ua: String::new(), direct: false });
+        }
+    }
+
+    fn loaded(&mut self, token: u64, r: Option<crate::resolve::Stream>) {
+        let Some((t, _, vid)) = self.load_wait.clone() else { return };
+        if t != token {
+            return;
+        }
+        self.load_wait = None;
+        match r {
+            Some(s) => self.send(Cmd::Load { url: s.url, ua: s.ua, direct: true }),
+            None => {
+                if let Some(why) = self.res.error(&vid).and_then(|e| explain_play_error(&e)) {
+                    self.toast(&why, 7.0);
+                }
+                self.send(Cmd::Load { url: format!("https://music.youtube.com/watch?v={vid}"), ua: String::new(), direct: false });
+            }
+        }
+    }
+
+    fn upcoming(&mut self) -> Vec<usize> {
+        if self.queue.is_empty() {
+            return vec![];
+        }
+        if self.s.bool("shuffle") && self.queue.len() > 1 {
+            let bad = |n: Option<usize>| n.is_none_or(|n| n as isize == self.index || n >= self.queue.len());
+            if bad(self.shuffle_next) {
+                use rand::Rng;
+                let mut r = rand::thread_rng();
+                loop {
+                    let j = r.gen_range(0..self.queue.len());
+                    if j as isize != self.index {
+                        self.shuffle_next = Some(j);
+                        break;
+                    }
+                }
+            }
+            return vec![self.shuffle_next.unwrap()];
+        }
+        [self.index + 1, self.index + 2].into_iter().filter(|j| *j >= 0 && (*j as usize) < self.queue.len()).map(|j| j as usize).collect()
+    }
+
+    fn prefetch(&mut self) {
+        for j in self.upcoming() {
+            let id = self.queue[j].id.clone();
+            self.res.resolve(&id, 1, None);
+        }
+    }
+
+    fn fetch_radio(&mut self) {
+        let Some(vid) = self.current().map(|t| t.id.clone()) else { return };
+        if self.radio_loading.as_deref() == Some(&vid) {
+            return;
+        }
+        self.radio_loading = Some(vid.clone());
+        let v2 = vid.clone();
+        self.task(move |yt| yt.watch(Some(&v2), None, true, 25), move |a, r| {
+            if a.radio_loading.as_deref() == Some(&vid) {
+                a.radio_loading = None;
+            }
+            let Ok(w) = r else {
+                core::log(format!("radio failed: {}", r.err().unwrap_or_default()));
+                return;
+            };
+            if !a.queue.iter().any(|t| t.id == vid) {
+                return;
+            }
+            let have: std::collections::HashSet<String> = a.queue.iter().map(|t| t.id.clone()).collect();
+            let new: Vec<Item> = w.tracks.into_iter().filter(|t| !have.contains(&t.id)).collect();
+            let any = !new.is_empty();
+            a.queue.extend(new);
+            a.prefetch();
+            if a.pending_next {
+                a.pending_next = false;
+                if any {
+                    a.play_index((a.index + 1) as usize);
+                }
+            }
+        });
+    }
+
+    fn next(&mut self, auto: bool) {
+        if self.queue.is_empty() {
+            return;
+        }
+        if auto && self.sleep_eos {
+            self.sleep_eos = false;
+            self.toast("Sleep timer: stopped after the song. Good night", 6.0);
+            self.send(Cmd::Stop);
+            return;
+        }
+        let rep = self.s.str("repeat");
+        if auto && rep == "one" {
+            self.play_index(self.index.max(0) as usize);
+        } else if self.s.bool("shuffle") && self.queue.len() > 1 {
+            let n = self.upcoming()[0];
+            self.shuffle_next = None;
+            self.play_index(n);
+        } else if ((self.index + 1) as usize) < self.queue.len() {
+            self.play_index((self.index + 1) as usize);
+        } else if rep == "all" {
+            self.play_index(0);
+        } else if self.s.bool("autoplay") {
+            self.pending_next = true;
+            self.fetch_radio();
+        } else if auto {
+            self.send(Cmd::Stop);
+        }
+    }
+
+    fn prev(&mut self) {
+        if self.pos > 3.0 || self.index <= 0 {
+            self.seek_to(0.0);
+        } else {
+            self.play_index((self.index - 1) as usize);
+        }
+    }
+
+    fn seek_to(&mut self, t: f64) {
+        self.pos = t;
+        self.last_pos = t;
+        self.send(Cmd::Seek(t));
+    }
+
+    fn toggle(&mut self) {
+        if self.index < 0 {
+            if !self.queue.is_empty() {
+                self.play_index(0);
+            }
+            return;
+        }
+        if self.idle && self.paused || self.idle && !self.loading {
+            self.play_index(self.index as usize);
+            return;
+        }
+        self.send(Cmd::Toggle);
+        self.paused = !self.paused;
+    }
+
+    fn start_radio(&mut self, it: &Item) {
+        self.toast(&format!("Starting radio from {}…", core::short(&it.title, 40)), 3.0);
+        let it2 = it.clone();
+        let id = it.id.clone();
+        self.task(move |yt| yt.watch(Some(&id), None, true, 50), move |a, r| match r {
+            Ok(w) => {
+                let mut q = vec![Item { kind: "song".into(), ..it2.clone() }];
+                q.extend(w.tracks.into_iter().filter(|t| t.id != it2.id));
+                a.queue = q;
+                a.play_index(0);
+            }
+            Err(e) => a.toast(&format!("Couldn't start radio: {e}"), 5.0),
+        });
+    }
+
+    fn set_volume(&mut self, v: f64) {
+        self.s.set("volume", json!(v.round() as i64));
+        self.send(Cmd::Volume(v));
+    }
+
+    fn handle_events(&mut self) {
+        while let Ok(ev) = self.events.try_recv() {
+            match ev {
+                Event::Status(st) => {
+                    if let Some(p) = st.pos {
+                        if self.seek_drag.is_none() {
+                            if !st.paused && !st.idle {
+                                let d = p - self.last_pos;
+                                if (0.0..3.0).contains(&d) {
+                                    if let Some(r) = &mut self.rec {
+                                        r.listened += d;
+                                    }
+                                }
+                            }
+                            self.pos = p;
+                            self.last_pos = p;
+                        }
+                    }
+                    if let Some(d) = st.dur.filter(|d| *d > 0.0) {
+                        self.dur = d;
+                    }
+                    self.paused = st.paused;
+                    self.idle = st.idle;
+                    self.loading = st.loading || st.buffering;
+                }
+                Event::Viz(v) => {
+                    for (i, x) in v.iter().enumerate().take(10) {
+                        let lvl = ((x + 60.0) / 50.0).clamp(0.0, 1.0);
+                        self.viz[i] = if lvl > self.viz[i] { lvl } else { self.viz[i] * 0.82 + lvl * 0.18 };
+                    }
+                }
+                Event::Ended(why) => {
+                    if why == "failed-direct" {
+                        if let Some(t) = self.current().cloned() {
+                            core::log(format!("prefetched stream failed for {}, falling back", t.id));
+                            self.res.drop_cached(&t.id);
+                            self.send(Cmd::Load { url: format!("https://music.youtube.com/watch?v={}", t.id), ua: String::new(), direct: false });
+                        }
+                        continue;
+                    }
+                    if why == "failed" {
+                        let why = self.current().and_then(|t| self.res.error(&t.id)).and_then(|e| explain_play_error(&e));
+                        self.fails += 1;
+                        core::log(format!("playback failed ({} in a row): {}", self.fails, why.clone().unwrap_or("unknown".into())));
+                        if self.fails >= 3 {
+                            self.fails = 0;
+                            self.toast(&format!("Playback keeps failing. {}", why.unwrap_or("Details are in audex.log in the data folder (Settings → App).".into())), 12.0);
+                            continue;
+                        }
+                        self.toast(&why.map(|w| format!("{w}  Skipping…")).unwrap_or("Couldn't play that one, skipping".into()), 6.0);
+                    } else {
+                        self.fails = 0;
+                    }
+                    self.next(true);
+                }
+                Event::Fatal(e) => {
+                    self.toast(&e, 30.0);
+                    self.eng = None;
+                }
+            }
+        }
+        // the stream lookup is taking too long: let mpv find it itself
+        if let Some((t, at, _)) = &self.load_wait {
+            if core::now() > *at {
+                let t = *t;
+                self.loaded(t, None);
+            }
+        }
+        // sleep timer (fades out over 12 s)
+        if let Some(at) = self.sleep_at {
+            if core::now() >= at && self.fade_step.is_none() {
+                self.sleep_at = None;
+                self.fade_step = Some((0, core::now()));
+            }
+        }
+        if let Some((step, t)) = self.fade_step {
+            if core::now() - t >= 0.5 {
+                let vol = self.s.f64("volume");
+                if step < 24 {
+                    self.send(Cmd::Volume(vol * (1.0 - (step + 1) as f64 / 24.0)));
+                    self.fade_step = Some((step + 1, core::now()));
+                } else {
+                    self.fade_step = None;
+                    self.send(Cmd::Pause(true));
+                    self.send(Cmd::Volume(vol));
+                    self.toast("Sleep timer: music paused. Good night", 6.0);
+                }
+            }
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if let Some(t) = self.eq_dirty {
+            if core::now() >= t {
+                self.eq_dirty = None;
+                self.send(Cmd::Af(mpv::af_chain(&self.s, self.viz_on)));
+                self.s.save();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ data loading
+    fn load_home(&mut self) {
+        self.home_state = 1;
+        self.task(|yt| yt.home(20), |a, r| {
+            a.home_state = 2;
+            match r {
+                Ok(h) => a.home = h,
+                Err(e) => {
+                    core::log(format!("home failed: {e}"));
+                    a.toast("Couldn't load Home. Check your connection.", 5.0);
+                }
+            }
+        });
+    }
+
+    fn do_search(&mut self) {
+        let q = self.query.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        if let Some((kind, id)) = ytm::parse_link(&q) {
+            self.open_link(&kind, &id);
+            return;
+        }
+        self.go(Page::Search);
+        self.search_for = q.clone();
+        self.searching = true;
+        self.search_token += 1;
+        let tok = self.search_token;
+        let kind = self.search_kind;
+        self.task(move |yt| yt.search(&q, kind, 40), move |a, r| {
+            if a.search_token != tok {
+                return;
+            }
+            a.searching = false;
+            match r {
+                Ok(v) => a.results = v,
+                Err(e) => {
+                    a.results.clear();
+                    a.toast(&format!("Search failed: {e}"), 5.0);
+                }
+            }
+        });
+    }
+
+    fn open_link(&mut self, kind: &str, id: &str) {
+        match kind {
+            "song" => {
+                let id = id.to_string();
+                self.task(move |yt| yt.song_details(&id), |a, r| match r {
+                    Ok(it) => a.start_radio(&it),
+                    Err(e) => a.toast(&format!("Couldn't open that link: {e}"), 5.0),
+                });
+            }
+            "artist" => self.open_artist(id),
+            k => self.open_collection(&Item { kind: k.into(), id: id.into(), ..Default::default() }),
+        }
+    }
+
+    fn open_item(&mut self, it: &Item) {
+        match it.kind.as_str() {
+            "song" | "video" => self.start_radio(it),
+            "artist" => self.open_artist(&it.id),
+            _ => self.open_collection(it),
+        }
+    }
+
+    fn open_collection(&mut self, it: &Item) {
+        self.coll = Some(Collection { kind: it.kind.clone(), id: it.id.clone(), title: it.title.clone(), artist: it.artist.clone(),
+                                      thumb: it.thumb.clone(), ..Default::default() });
+        self.coll_loading = true;
+        self.go(Page::Collection);
+        let it = it.clone();
+        self.task(move |yt| {
+            if it.kind == "album" || it.id.starts_with("MPREb") {
+                yt.album(&it.id)
+            } else if it.id == "LM" {
+                yt.liked_songs(2000)
+            } else {
+                yt.playlist(&it.id, 2000)
+            }
+        }, |a, r| {
+            a.coll_loading = false;
+            match r {
+                Ok(mut c) => {
+                    if let Some(old) = &a.coll {
+                        if c.thumb.is_none() {
+                            c.thumb = old.thumb.clone();
+                        }
+                    }
+                    for t in &mut c.tracks {
+                        if t.thumb.is_none() {
+                            t.thumb = c.thumb.clone();
+                        }
+                    }
+                    a.coll = Some(c);
+                }
+                Err(e) => a.toast(&format!("Couldn't open it: {e}"), 5.0),
+            }
+        });
+    }
+
+    fn open_artist(&mut self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        self.artist = None;
+        self.artist_loading = true;
+        self.go(Page::Artist);
+        let id = id.to_string();
+        self.task(move |yt| yt.artist(&id), |a, r| {
+            a.artist_loading = false;
+            match r {
+                Ok(x) => a.artist = Some(x),
+                Err(e) => a.toast(&format!("Couldn't open the artist: {e}"), 5.0),
+            }
+        });
+    }
+
+    fn load_lyrics(&mut self) {
+        let Some(t) = self.current().cloned() else { return };
+        if self.lyr.as_ref().is_some_and(|l| l.0 == t.id) || self.lyr_loading.as_deref() == Some(&t.id) {
+            return;
+        }
+        self.lyr = None;
+        self.lyr_loading = Some(t.id.clone());
+        self.lyr_follow = true;
+        let t2 = t.clone();
+        self.task(move |yt| Ok(lyrics::fetch(&yt, &t2)), move |a, r| {
+            if a.lyr_loading.as_deref() == Some(&t.id) {
+                a.lyr_loading = None;
+            }
+            if a.current().is_some_and(|c| c.id == t.id) {
+                a.lyr = Some((t.id.clone(), r.ok().flatten()));
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ library
+    fn saved(&self) -> Vec<Item> {
+        self.s.get("saved").as_array().map(|a| a.iter().filter_map(Item::from_value).collect()).unwrap_or_default()
+    }
+
+    fn is_saved(&self, it: &Item) -> bool {
+        self.s.get("saved").as_array().is_some_and(|a| a.iter().any(|x| x["id"].as_str() == Some(&it.id)))
+    }
+
+    fn toggle_saved(&mut self, it: &Item) {
+        let mut a: Vec<Value> = self.s.get("saved").as_array().cloned().unwrap_or_default();
+        let on = if let Some(i) = a.iter().position(|x| x["id"].as_str() == Some(&it.id)) {
+            a.remove(i);
+            false
+        } else {
+            a.insert(0, it.to_value());
+            true
+        };
+        self.s.set("saved", Value::Array(a));
+        self.s.save();
+        let what = if it.is_song() { "Liked songs" } else { "your Library" };
+        self.toast(&if on { format!("Saved to {what}") } else { format!("Removed from {what}") }, 2.0);
+        if it.is_song() && self.authed {
+            let id = it.id.clone();
+            self.task(move |yt| yt.rate_song(&id, on), |_, r| {
+                if let Err(e) = r {
+                    core::log(format!("rate failed: {e}"));
+                }
+            });
+        }
+    }
+
+    fn set_theme(&mut self, name: &str) {
+        self.s.set("theme", json!(name));
+        self.s.save();
+        self.pal = Pal::of(name);
+        apply_style(&self.ctx, &self.pal);
+    }
+
+    // ------------------------------------------------------------------ widgets
+    fn icon_btn(&self, ui: &mut Ui, glyph: &str, size: f32, color: Color32, bx: f32, tip: &str) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(bx, bx), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 9.0, self.pal.hover);
+        }
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size, false), color);
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    }
+
+    fn cover(&mut self, ui: &mut Ui, rect: Rect, url: Option<&str>, px: u32, radius: f32) {
+        let p = self.pal;
+        match url.map(|u| sized(u, px)).and_then(|u| self.img.get(&u)) {
+            Some((tex, _)) => {
+                egui::Image::new((tex, rect.size())).corner_radius(radius).paint_at(ui, rect);
+            }
+            None => {
+                ui.painter().rect_filled(rect, radius, p.card2);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, ph::MUSIC_NOTES, icon_font(rect.width() * 0.32, false), p.faint);
+            }
+        }
+    }
+
+    fn item_menu(&mut self, ui: &mut Ui, it: &Item) {
+        if it.is_song() {
+            if ui.button(format!("{}  Play next", ph::QUEUE)).clicked() {
+                self.enqueue(it, true);
+                ui.close();
+            }
+            if ui.button(format!("{}  Add to queue", ph::LIST_PLUS)).clicked() {
+                self.enqueue(it, false);
+                ui.close();
+            }
+            if ui.button(format!("{}  Start radio", ph::RADIO)).clicked() {
+                self.start_radio(it);
+                ui.close();
+            }
+            let saved = self.is_saved(it);
+            if ui.button(format!("{}  {}", ph::HEART, if saved { "Remove from Liked songs" } else { "Like" })).clicked() {
+                self.toggle_saved(it);
+                ui.close();
+            }
+            if !it.aid.is_empty() && ui.button(format!("{}  Go to artist", ph::USER)).clicked() {
+                let a = it.aid.clone();
+                self.open_artist(&a);
+                ui.close();
+            }
+        } else {
+            if ui.button(format!("{}  Open", ph::PLAYLIST)).clicked() {
+                self.open_item(it);
+                ui.close();
+            }
+            if it.kind != "artist" {
+                let saved = self.is_saved(it);
+                if ui.button(format!("{}  {}", ph::PUSH_PIN, if saved { "Remove from Library" } else { "Save to Library" })).clicked() {
+                    self.toggle_saved(it);
+                    ui.close();
+                }
+            }
+        }
+        if ui.button(format!("{}  Copy link", ph::LINK)).clicked() {
+            ui.ctx().copy_text(it.link());
+            self.toast("Link copied", 1.5);
+            ui.close();
+        }
+    }
+
+    /// A list of songs; clicking one plays the list from there.
+    fn track_rows(&mut self, ui: &mut Ui, list: &[Item], numbered: bool, queue_rows: bool) {
+        let p = self.pal;
+        let w = ui.available_width();
+        let cur = self.current().map(|t| t.id.clone());
+        let mut remove = None;
+        for (i, it) in list.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let playing = cur.as_deref() == Some(&it.id) && (!queue_rows || i as isize == self.index);
+            if resp.hovered() || playing {
+                ui.painter().rect_filled(rect, 12.0, if playing { mix(p.card, p.accent, 0.10) } else { p.hover });
+            }
+            let mut x = rect.left() + 10.0;
+            if numbered {
+                let n = if playing { ph::SPEAKER_HIGH.to_string() } else { (i + 1).to_string() };
+                ui.painter().text(pos2(x + 12.0, rect.center().y), Align2::CENTER_CENTER, n, body(13.0), if playing { p.accent } else { p.faint });
+                x += 32.0;
+            }
+            let cr = Rect::from_min_size(pos2(x, rect.top() + 8.0), vec2(40.0, 40.0));
+            self.cover(ui, cr, it.thumb.as_deref(), 120, 8.0);
+            x += 54.0;
+            let right_w = 70.0 + if queue_rows { 36.0 } else { 0.0 };
+            let avail = rect.right() - x - right_w;
+            let (tw, aw) = if avail > 520.0 { (avail * 0.55, avail * 0.40) } else { (avail, 0.0) };
+            paint_line(ui, pos2(x, rect.top() + 10.0), &it.title, bold(14.0), if playing { p.accent } else { p.fg }, tw);
+            paint_line(ui, pos2(x, rect.top() + 30.0), &it.artist, body(12.5), p.dim, tw);
+            if aw > 0.0 && !it.album.is_empty() {
+                paint_line(ui, pos2(x + tw + 16.0, rect.center().y - 8.0), &it.album, body(13.0), p.dim, aw - 16.0);
+            }
+            ui.painter().text(pos2(rect.right() - 14.0 - if queue_rows { 36.0 } else { 0.0 }, rect.center().y), Align2::RIGHT_CENTER,
+                              &it.dur, body(12.5), p.dim);
+            if queue_rows && resp.hovered() {
+                let xr = Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(28.0, 28.0));
+                let xresp = ui.interact(xr, resp.id.with("x"), Sense::click());
+                ui.painter().text(xr.center(), Align2::CENTER_CENTER, ph::X, icon_font(15.0, false), if xresp.hovered() { p.fg } else { p.dim });
+                if xresp.clicked() {
+                    remove = Some(i);
+                    continue;
+                }
+            }
+            if resp.clicked() {
+                if queue_rows {
+                    self.play_index(i);
+                } else {
+                    self.play_list(list, i);
+                }
+            }
+            if resp.hovered() {
+                self.res.resolve(&it.id, 2, None);
+            }
+            resp.context_menu(|ui| self.item_menu(ui, it));
+        }
+        if let Some(i) = remove {
+            self.queue.remove(i);
+            if (i as isize) < self.index {
+                self.index -= 1;
+            } else if i as isize == self.index {
+                if (i) < self.queue.len() {
+                    self.play_index(i);
+                } else {
+                    self.index = -1;
+                    self.send(Cmd::Stop);
+                }
+            }
+            self.save();
+        }
+    }
+
+    /// A square card (cover, title, subtitle). Returns true when clicked.
+    fn card(&mut self, ui: &mut Ui, it: &Item, w: f32) {
+        let p = self.pal;
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, w + 50.0), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let cr = Rect::from_min_size(rect.min, vec2(w, w));
+        let round = if it.kind == "artist" { w / 2.0 } else { 14.0 };
+        self.cover(ui, cr, it.thumb.as_deref(), 300, round);
+        if resp.hovered() {
+            ui.painter().rect_filled(cr, round, Color32::from_black_alpha(60));
+            let c = pos2(cr.right() - 26.0, cr.bottom() - 26.0);
+            ui.painter().circle_filled(c, 18.0, p.accent);
+            ui.painter().text(c + vec2(1.0, 0.0), Align2::CENTER_CENTER, ph::PLAY, icon_font(16.0, true), p.on_accent);
+        }
+        paint_line(ui, pos2(rect.left() + 2.0, cr.bottom() + 8.0), &it.title, bold(13.5), p.fg, w - 4.0);
+        let sub = if it.kind == "artist" { "Artist".to_string() } else { it.artist.clone() };
+        paint_line(ui, pos2(rect.left() + 2.0, cr.bottom() + 28.0), &sub, body(12.0), p.dim, w - 4.0);
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            self.open_item(it);
+        }
+        if resp.hovered() && it.is_song() {
+            self.res.resolve(&it.id, 2, None);
+        }
+        resp.context_menu(|ui| self.item_menu(ui, it));
+    }
+
+    fn shelf(&mut self, ui: &mut Ui, title: &str, items: &[Item], salt: &str) {
+        if items.is_empty() {
+            return;
+        }
+        ui.add_space(18.0);
+        ui.label(RichText::new(title).font(bold(19.0)).color(self.pal.fg));
+        ui.add_space(10.0);
+        egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                for it in items {
+                    self.card(ui, it, 164.0);
+                }
+            });
+        });
+    }
+
+    fn grid(&mut self, ui: &mut Ui, items: &[Item]) {
+        let w = ui.available_width();
+        let cols = ((w + 16.0) / (170.0 + 16.0)).floor().max(1.0) as usize;
+        let cw = (w - 16.0 * (cols as f32 - 1.0)) / cols as f32;
+        for row in items.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                for it in row {
+                    self.card(ui, it, cw);
+                }
+            });
+            ui.add_space(12.0);
+        }
+    }
+
+    fn heading(&self, ui: &mut Ui, text: &str, sub: &str) {
+        ui.label(RichText::new(text).font(bold(28.0)).color(self.pal.fg));
+        if !sub.is_empty() {
+            ui.label(RichText::new(sub).font(body(13.5)).color(self.pal.dim));
+        }
+        ui.add_space(8.0);
+    }
+
+    fn pill(&self, ui: &mut Ui, text: &str, on: bool) -> Response {
+        let p = self.pal;
+        let g = one_line(ui, text, bold(13.0), if on { p.on_accent } else { p.fg }, 400.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 28.0, 34.0), Sense::click());
+        ui.painter().rect_filled(rect, 17.0, if on { p.accent } else if resp.hovered() { p.hover } else { p.card });
+        if !on {
+            ui.painter().rect_stroke(rect, 17.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        }
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, p.fg);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    fn spinner_text(&self, ui: &mut Ui, text: &str) {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().color(self.pal.accent));
+            ui.label(RichText::new(text).color(self.pal.dim));
+        });
+    }
+
+    // ------------------------------------------------------------------ layout
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let full = ui.max_rect();
+        ui.horizontal_centered(|ui| {
+            let small = self.s.bool("sidebar_small");
+            if self.icon_btn(ui, ph::SIDEBAR_SIMPLE, 18.0, p.dim, 34.0, if small { "Show sidebar" } else { "Compact sidebar" }).clicked() {
+                self.s.set("sidebar_small", json!(!small));
+                self.s.save();
+            }
+            ui.add_space(8.0);
+            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+            ui.painter().rect_filled(r, 8.0, p.accent);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, ph::WAVEFORM, icon_font(18.0, true), p.on_accent);
+            ui.add_space(4.0);
+            ui.label(RichText::new("Audex").font(bold(17.0)).color(p.fg));
+        });
+        // central search
+        let sw = (full.width() * 0.42).clamp(260.0, 620.0);
+        let sr = Rect::from_center_size(full.center(), vec2(sw, 42.0));
+        ui.painter().rect_filled(sr, 14.0, p.side);
+        ui.painter().rect_stroke(sr, 14.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        ui.painter().text(pos2(sr.left() + 22.0, sr.center().y), Align2::CENTER_CENTER, ph::MAGNIFYING_GLASS, icon_font(16.0, false), p.faint);
+        let hint = Rect::from_center_size(pos2(sr.right() - 36.0, sr.center().y), vec2(48.0, 22.0));
+        if sw > 300.0 {
+            ui.painter().rect_filled(hint, 6.0, p.card2);
+            ui.painter().text(hint.center(), Align2::CENTER_CENTER, "Ctrl K", FontId::monospace(11.0), p.dim);
+        }
+        let er = Rect::from_min_max(pos2(sr.left() + 40.0, sr.top() + 4.0), pos2(sr.right() - if sw > 300.0 { 70.0 } else { 12.0 }, sr.bottom() - 4.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(er).layout(egui::Layout::left_to_right(Align::Center)));
+        let te = egui::TextEdit::singleline(&mut self.query)
+            .hint_text(RichText::new("Search songs, artists, playlists… or paste a link").color(p.faint))
+            .frame(false)
+            .font(body(14.0))
+            .text_color(p.fg)
+            .desired_width(er.width())
+            .id(egui::Id::new("search"));
+        let r = child.add(te);
+        if self.focus_search {
+            self.focus_search = false;
+            r.request_focus();
+        }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.do_search();
+        }
+        // right side
+        let right = Rect::from_min_max(pos2(sr.right() + 12.0, full.top()), full.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(Align::Center)));
+        let on = self.s.bool("panel_on");
+        if self.icon_btn(&mut child, ph::SIDEBAR, 18.0, if on { p.accent } else { p.dim }, 36.0, "Now playing panel").clicked() {
+            self.s.set("panel_on", json!(!on));
+            self.s.save();
+        }
+        if !self.authed {
+            child.label(RichText::new("Not signed in").font(body(12.0)).color(p.faint));
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let small = self.s.bool("sidebar_small");
+        ui.add_space(10.0);
+        for (pg, label, ic) in NAV {
+            let on = self.page == pg || (pg == Page::Library && self.page == Page::Collection);
+            let w = ui.available_width();
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
+            if on {
+                ui.painter().rect_filled(rect, 11.0, mix(p.side, p.fg, 0.07));
+                ui.painter().rect_stroke(rect, 11.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(rect, 11.0, p.hover);
+            }
+            let col = if on { p.fg } else { p.dim };
+            if small {
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, ic, icon_font(19.0, false), if on { p.accent } else { p.dim });
+            } else {
+                ui.painter().text(pos2(rect.left() + 22.0, rect.center().y), Align2::CENTER_CENTER, ic, icon_font(18.0, false), if on { p.accent } else { p.dim });
+                ui.painter().text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, label, bold(13.5), col);
+                if pg == Page::Eq && self.s.bool("eq_enabled") {
+                    ui.painter().circle_filled(pos2(rect.right() - 16.0, rect.center().y), 3.5, p.accent);
+                }
+            }
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let resp = if small { resp.on_hover_text(label) } else { resp };
+            if resp.clicked() {
+                self.go(pg);
+            }
+            ui.add_space(2.0);
+        }
+        if !small {
+            ui.add_space(18.0);
+            ui.label(RichText::new("   Pinned").font(bold(12.0)).color(p.faint));
+            ui.add_space(4.0);
+            let pins: Vec<Item> = self.saved().into_iter().filter(|x| x.kind == "playlist" || x.kind == "album").take(7).collect();
+            if pins.is_empty() {
+                ui.label(RichText::new("   Save a playlist or album\n   and it shows up here.").font(body(12.0)).color(p.faint));
+            }
+            let cols = [p.accent, p.accent2, Color32::from_rgb(0xff, 0x5d, 0x73), Color32::from_rgb(0xff, 0xb5, 0x47),
+                        Color32::from_rgb(0x3d, 0xff, 0xb0), Color32::from_rgb(0x4d, 0xa3, 0xff), Color32::from_rgb(0xc0, 0x84, 0xfc)];
+            for (i, it) in pins.iter().enumerate() {
+                let w = ui.available_width();
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 10.0, p.hover);
+                }
+                ui.painter().circle_filled(pos2(rect.left() + 16.0, rect.center().y), 4.0, cols[i % cols.len()]);
+                paint_line(ui, pos2(rect.left() + 32.0, rect.center().y - 9.0), &it.title, body(13.0), p.dim, w - 40.0);
+                if resp.clicked() {
+                    self.open_collection(it);
+                }
+                resp.context_menu(|ui| self.item_menu(ui, it));
+            }
+        }
+    }
+
+    fn panel(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        ui.add_space(16.0);
+        ui.label(RichText::new("Now playing").font(bold(11.5)).color(p.faint));
+        ui.add_space(8.0);
+        let t = self.current().cloned();
+        let w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(vec2(w, w), Sense::click());
+        self.cover(ui, r, t.as_ref().and_then(|t| t.thumb.as_deref()), 544, 16.0);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.go(Page::Now);
+        }
+        ui.add_space(10.0);
+        ui.add(egui::Label::new(RichText::new(t.as_ref().map_or("Nothing playing", |t| t.title.as_str())).font(bold(16.0)).color(p.fg)).wrap());
+        if let Some(t) = &t {
+            ui.label(RichText::new(core::short(&t.artist, 34)).font(body(13.0)).color(p.dim));
+        }
+        ui.add_space(14.0);
+        ui.label(RichText::new("Up next").font(bold(11.5)).color(p.faint));
+        ui.add_space(4.0);
+        let nxt = self.up_next(7);
+        if nxt.is_empty() {
+            ui.label(RichText::new("Nothing queued").font(body(12.0)).color(p.faint));
+        }
+        for (j, it) in nxt {
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 50.0), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(rect, 10.0, p.hover);
+            }
+            self.cover(ui, Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(38.0, 38.0)), it.thumb.as_deref(), 120, 7.0);
+            paint_line(ui, rect.min + vec2(54.0, 8.0), &it.title, bold(13.0), p.fg, w - 60.0);
+            paint_line(ui, rect.min + vec2(54.0, 27.0), &it.artist, body(12.0), p.dim, w - 60.0);
+            if resp.clicked() {
+                self.play_index(j);
+            }
+            resp.context_menu(|ui| self.item_menu(ui, &it));
+        }
+    }
+
+    fn seek_bar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = self.pal;
+        let resp = ui.interact(rect.expand2(vec2(0.0, 6.0)), egui::Id::new("seek"), Sense::click_and_drag());
+        let frac_at = |x: f32| ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+        if (resp.dragged() || resp.drag_started() || resp.is_pointer_button_down_on()) && self.dur > 0.0 {
+            if let Some(pp) = resp.interact_pointer_pos() {
+                self.seek_drag = Some(frac_at(pp.x) * self.dur);
+            }
+        }
+        if (resp.drag_stopped() || resp.clicked()) && self.dur > 0.0 {
+            if let Some(t) = self.seek_drag.take() {
+                self.seek_to(t);
+            }
+        }
+        let pos = self.seek_drag.unwrap_or(self.pos);
+        let f = if self.dur > 0.0 { (pos / self.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let hot = resp.hovered() || self.seek_drag.is_some();
+        let h = if hot { 6.0 } else { 4.0 };
+        let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
+        ui.painter().rect_filled(bar, h / 2.0, mix(p.side, p.fg, 0.14));
+        let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * f, bar.bottom()));
+        ui.painter().rect_filled(fill, h / 2.0, if hot { p.accent } else { p.fg });
+        if hot {
+            ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.5, p.fg);
+        }
+    }
+
+    fn vol_bar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = self.pal;
+        let resp = ui.interact(rect.expand2(vec2(0.0, 6.0)), egui::Id::new("vol"), Sense::click_and_drag());
+        if resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on() {
+            if let Some(pp) = resp.interact_pointer_pos() {
+                let v = (((pp.x - rect.left()) / rect.width()).clamp(0.0, 1.0) * 100.0) as f64;
+                self.set_volume(v);
+                self.vol_drag = true;
+                if self.muted {
+                    self.muted = false;
+                    self.send(Cmd::Mute(false));
+                }
+            }
+        } else if self.vol_drag {
+            self.vol_drag = false;
+            self.s.save();
+        }
+        if resp.hovered() {
+            let d = ui.input(|i| i.smooth_scroll_delta.y);
+            if d.abs() > 0.5 {
+                let v = (self.s.f64("volume") + d as f64 / 12.0).clamp(0.0, 100.0);
+                self.set_volume(v);
+                self.s.save();
+            }
+        }
+        let f = (self.s.f64("volume") / 100.0) as f32;
+        let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+        ui.painter().rect_filled(bar, 2.0, mix(p.side, p.fg, 0.14));
+        let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * f, bar.bottom()));
+        ui.painter().rect_filled(fill, 2.0, if self.muted { p.faint } else { p.fg });
+        if resp.hovered() || self.vol_drag {
+            ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.0, p.fg);
+        }
+    }
+
+    fn player(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let full = ui.max_rect();
+        let t = self.current().cloned();
+        // left: cover, title, like
+        let cr = Rect::from_min_size(pos2(full.left() + 14.0, full.center().y - 28.0), vec2(56.0, 56.0));
+        let resp = ui.interact(cr, egui::Id::new("pcover"), Sense::click());
+        self.cover(ui, cr, t.as_ref().and_then(|t| t.thumb.as_deref()), 120, 10.0);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.go(Page::Now);
+        }
+        let mid_w = (full.width() * 0.38).clamp(300.0, 640.0);
+        let mid = Rect::from_center_size(full.center(), vec2(mid_w, full.height()));
+        let text_w = (mid.left() - cr.right() - 100.0).max(60.0);
+        let (title, artist) = t.as_ref().map_or(("Nothing playing".to_string(), "Pick a song to start".to_string()), |t| (t.title.clone(), t.artist.clone()));
+        let tr = paint_line(ui, pos2(cr.right() + 12.0, cr.top() + 8.0), &title, bold(14.0), p.fg, text_w);
+        let ar = paint_line(ui, pos2(cr.right() + 12.0, cr.top() + 30.0), &artist, body(12.5), p.dim, text_w);
+        if ui.interact(tr, egui::Id::new("ptitle"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.go(Page::Now);
+        }
+        if let Some(t) = &t {
+            if ui.interact(ar, egui::Id::new("partist"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let a = t.aid.clone();
+                self.open_artist(&a);
+            }
+            let lx = cr.right() + 12.0 + tr.width().max(ar.width()) + 8.0;
+            let lr = Rect::from_center_size(pos2(lx + 17.0, full.center().y), vec2(34.0, 34.0));
+            let saved = self.is_saved(t);
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(lr));
+            let r = c.allocate_exact_size(lr.size(), Sense::click()).1;
+            if r.hovered() {
+                ui.painter().rect_filled(lr, 9.0, p.hover);
+            }
+            ui.painter().text(lr.center(), Align2::CENTER_CENTER, ph::HEART, icon_font(17.0, saved), if saved { p.accent } else { p.faint });
+            if r.on_hover_text(if saved { "Remove from Liked songs" } else { "Like" }).clicked() {
+                self.toggle_saved(t);
+            }
+        }
+        // middle: controls + progress
+        let ctl_y = mid.center().y - 12.0;
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(pos2(mid.center().x, ctl_y), vec2(260.0, 44.0)))
+                                 .layout(egui::Layout::left_to_right(Align::Center)));
+        c.spacing_mut().item_spacing.x = 8.0;
+        let sh = self.s.bool("shuffle");
+        if self.icon_btn(&mut c, ph::SHUFFLE, 18.0, if sh { p.accent } else { p.dim }, 34.0, if sh { "Shuffle on" } else { "Shuffle off" }).clicked() {
+            self.s.set("shuffle", json!(!sh));
+            self.shuffle_next = None;
+            self.prefetch();
+            self.s.save();
+        }
+        if self.icon_btn(&mut c, ph::SKIP_BACK, 19.0, p.fg, 34.0, "Previous").clicked() {
+            self.prev();
+        }
+        let (pr, presp) = c.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+        let playing = !self.paused && !self.idle;
+        c.painter().circle_filled(pr.center(), if presp.hovered() { 22.0 } else { 21.0 }, p.fg);
+        let glyph = if playing || (self.loading && !self.paused) { ph::PAUSE } else { ph::PLAY };
+        c.painter().text(pr.center() + vec2(if glyph == ph::PLAY { 1.0 } else { 0.0 }, 0.0), Align2::CENTER_CENTER, glyph, icon_font(19.0, true), p.bg);
+        if presp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.toggle();
+        }
+        if self.icon_btn(&mut c, ph::SKIP_FORWARD, 19.0, p.fg, 34.0, "Next").clicked() {
+            self.next(false);
+        }
+        let rep = self.s.str("repeat");
+        if self.icon_btn(&mut c, if rep == "one" { ph::REPEAT_ONCE } else { ph::REPEAT }, 18.0, if rep != "off" { p.accent } else { p.dim }, 34.0,
+                         match rep.as_str() { "all" => "Repeat queue", "one" => "Repeat this song", _ => "Repeat off" }).clicked() {
+            let n = match rep.as_str() { "off" => "all", "all" => "one", _ => "off" };
+            self.s.set("repeat", json!(n));
+            self.s.save();
+        }
+        let py = mid.center().y + 22.0;
+        let pos = self.seek_drag.unwrap_or(self.pos);
+        ui.painter().text(pos2(mid.left() + 40.0, py), Align2::RIGHT_CENTER, core::fmt_time(pos), FontId::monospace(11.5), p.dim);
+        let dur_txt = if self.dur > 0.0 { core::fmt_time(self.dur) } else { t.as_ref().map_or("0:00".into(), |t| if t.dur.is_empty() { "0:00".into() } else { t.dur.clone() }) };
+        ui.painter().text(pos2(mid.right() - 40.0, py), Align2::LEFT_CENTER, dur_txt, FontId::monospace(11.5), p.dim);
+        self.seek_bar(ui, Rect::from_min_max(pos2(mid.left() + 50.0, py - 6.0), pos2(mid.right() - 50.0, py + 6.0)));
+        // right: lyrics, eq, queue, sleep, volume
+        let rr = Rect::from_min_max(pos2(mid.right() + 10.0, full.top()), pos2(full.right() - 16.0, full.bottom()));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rr).layout(egui::Layout::right_to_left(Align::Center)));
+        c.spacing_mut().item_spacing.x = 4.0;
+        let (vr, _) = c.allocate_exact_size(vec2(96.0, 20.0), Sense::hover());
+        self.vol_bar(ui, vr);
+        let vol_icon = if self.muted || self.s.f64("volume") < 1.0 { ph::SPEAKER_X } else { ph::SPEAKER_HIGH };
+        if self.icon_btn(&mut c, vol_icon, 18.0, p.dim, 34.0, if self.muted { "Unmute" } else { "Mute" }).clicked() {
+            self.muted = !self.muted;
+            self.send(Cmd::Mute(self.muted));
+        }
+        c.add_space(8.0);
+        let sleep_on = self.sleep_at.is_some() || self.sleep_eos;
+        let sr = self.icon_btn(&mut c, ph::MOON, 17.0, if sleep_on { p.accent } else { p.dim }, 34.0, "");
+        egui::Popup::menu(&sr).show(|ui| {
+            if sleep_on && ui.button("Turn sleep timer off").clicked() {
+                self.sleep_at = None;
+                self.sleep_eos = false;
+                self.toast("Sleep timer off", 2.0);
+            }
+            for m in [15, 30, 45, 60, 90] {
+                if ui.button(format!("Stop in {m} minutes")).clicked() {
+                    self.sleep_eos = false;
+                    self.sleep_at = Some(core::now() + m as f64 * 60.0);
+                    self.toast(&format!("Music stops in {m} minutes (fades out)"), 3.0);
+                }
+            }
+            if ui.button("Stop at the end of this song").clicked() {
+                self.sleep_at = None;
+                self.sleep_eos = true;
+                self.toast("Music stops after this song", 3.0);
+            }
+        });
+        if self.icon_btn(&mut c, ph::QUEUE, 18.0, if self.page == Page::Queue { p.accent } else { p.dim }, 34.0, "Queue").clicked() {
+            self.go(Page::Queue);
+        }
+        if self.icon_btn(&mut c, ph::SLIDERS, 18.0, if self.page == Page::Eq { p.accent } else { p.dim }, 34.0, "Studio EQ").clicked() {
+            self.go(Page::Eq);
+        }
+        if self.icon_btn(&mut c, ph::MICROPHONE_STAGE, 18.0, if self.page == Page::Lyrics { p.accent } else { p.dim }, 34.0, "Lyrics").clicked() {
+            let to = if self.page == Page::Lyrics { Page::Now } else { Page::Lyrics };
+            self.go(to);
+        }
+    }
+
+    // ------------------------------------------------------------------ pages
+    fn page_home(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        ui.label(RichText::new(core::greeting()).font(bold(30.0)).color(p.fg));
+        ui.add_space(4.0);
+        let hist: Vec<Item> = self.s.get("history").as_array().map(|a| a.iter().filter_map(Item::from_value).take(20).collect()).unwrap_or_default();
+        if hist.is_empty() {
+            ui.label(RichText::new("Search for something to play, or pick from below.").color(p.dim));
+        }
+        if let Some(t) = hist.first().cloned() {
+            // featured: jump back in
+            ui.add_space(14.0);
+            let w = ui.available_width();
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 150.0), Sense::click());
+            let col = t.thumb.as_deref().map(|u| sized(u, 300)).and_then(|u| self.img.colour(&u)).unwrap_or(p.card);
+            ui.painter().rect_filled(rect, 20.0, mix(p.card, col, 0.35));
+            ui.painter().rect_stroke(rect, 20.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
+            let cr = Rect::from_min_size(rect.min + vec2(20.0, 20.0), vec2(110.0, 110.0));
+            self.cover(ui, cr, t.thumb.as_deref(), 300, 14.0);
+            ui.painter().text(pos2(cr.right() + 22.0, rect.top() + 34.0), Align2::LEFT_CENTER, "Featured · Jump back in", bold(12.0), p.dim);
+            paint_line(ui, pos2(cr.right() + 22.0, rect.top() + 50.0), &t.title, bold(24.0), p.fg, w - 200.0);
+            paint_line(ui, pos2(cr.right() + 22.0, rect.top() + 84.0), &t.artist, body(14.0), p.dim, w - 200.0);
+            let b = Rect::from_min_size(pos2(cr.right() + 22.0, rect.top() + 108.0), vec2(120.0, 30.0));
+            ui.painter().rect_filled(b, 15.0, p.accent);
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, format!("{}  Play radio", ph::PLAY), bold(13.0), p.on_accent);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.start_radio(&t);
+            }
+        }
+        self.shelf(ui, "Recently played", &hist, "recent");
+        if self.home_state == 1 && self.home.is_empty() {
+            ui.add_space(16.0);
+            self.spinner_text(ui, "Loading your Home…");
+        }
+        let shelves = self.home.clone();
+        for (i, s) in shelves.iter().enumerate() {
+            self.shelf(ui, &s.title, &s.items, &format!("home{i}"));
+        }
+        ui.add_space(20.0);
+    }
+
+    fn page_search(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        self.heading(ui, if self.search_for.is_empty() { "Search" } else { "Results" },
+                     &if self.search_for.is_empty() { "Type in the box at the top and press Enter.".into() } else { format!("for “{}”", self.search_for) });
+        ui.horizontal(|ui| {
+            for (k, label) in [("songs", "Songs"), ("videos", "Videos"), ("albums", "Albums"), ("artists", "Artists"), ("playlists", "Playlists")] {
+                if self.pill(ui, label, self.search_kind == k).clicked() && self.search_kind != k {
+                    self.search_kind = k;
+                    if !self.search_for.is_empty() {
+                        self.query = self.search_for.clone();
+                        self.do_search();
+                    }
+                }
+            }
+        });
+        ui.add_space(12.0);
+        if self.searching {
+            self.spinner_text(ui, "Searching…");
+            return;
+        }
+        if self.results.is_empty() && !self.search_for.is_empty() {
+            ui.label(RichText::new("Nothing found.").color(p.dim));
+            return;
+        }
+        let res = self.results.clone();
+        if matches!(self.search_kind, "songs" | "videos") {
+            self.track_rows(ui, &res, false, false);
+        } else {
+            self.grid(ui, &res);
+        }
+    }
+
+    fn page_collection(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let Some(c) = self.coll.clone() else { return };
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 200.0), Sense::hover());
+        let cr = Rect::from_min_size(rect.min, vec2(200.0, 200.0));
+        self.cover(ui, cr, c.thumb.as_deref(), 544, 16.0);
+        let x = cr.right() + 24.0;
+        ui.painter().text(pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, if c.kind == "album" { "Album" } else { "Playlist" }, bold(12.0), p.dim);
+        paint_line(ui, pos2(x, rect.top() + 56.0), &c.title, bold(30.0), p.fg, w - 230.0);
+        paint_line(ui, pos2(x, rect.top() + 100.0), &c.artist, bold(14.0), p.fg, w - 230.0);
+        paint_line(ui, pos2(x, rect.top() + 122.0), &c.sub, body(13.0), p.dim, w - 230.0);
+        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, rect.top() + 150.0), vec2(w - 230.0, 40.0)))
+                                 .layout(egui::Layout::left_to_right(Align::Center)));
+        if !c.tracks.is_empty() {
+            if self.pill(&mut b, &format!("{}  Play", ph::PLAY), true).clicked() {
+                self.s.set("shuffle", json!(false));
+                self.play_list(&c.tracks, 0);
+            }
+            if self.pill(&mut b, &format!("{}  Shuffle", ph::SHUFFLE), false).clicked() {
+                self.s.set("shuffle", json!(true));
+                self.shuffle_next = None;
+                use rand::Rng;
+                let i = rand::thread_rng().gen_range(0..c.tracks.len());
+                self.play_list(&c.tracks, i);
+            }
+        }
+        let it = Item { kind: c.kind.clone(), id: c.id.clone(), title: c.title.clone(), artist: c.artist.clone(), thumb: c.thumb.clone(), ..Default::default() };
+        let saved = self.is_saved(&it);
+        if self.pill(&mut b, &format!("{}  {}", ph::PUSH_PIN, if saved { "Saved" } else { "Save" }), false).clicked() {
+            self.toggle_saved(&it);
+        }
+        ui.add_space(18.0);
+        if self.coll_loading {
+            self.spinner_text(ui, "Loading…");
+        }
+        self.track_rows(ui, &c.tracks, true, false);
+    }
+
+    fn page_artist(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        if self.artist_loading {
+            self.spinner_text(ui, "Loading the artist…");
+            return;
+        }
+        let Some(a) = self.artist.clone() else { return };
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 180.0), Sense::hover());
+        let cr = Rect::from_min_size(rect.min, vec2(180.0, 180.0));
+        self.cover(ui, cr, a.thumb.as_deref(), 544, 90.0);
+        let x = cr.right() + 24.0;
+        ui.painter().text(pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, "Artist", bold(12.0), p.dim);
+        paint_line(ui, pos2(x, rect.top() + 54.0), &a.name, bold(34.0), p.fg, w - 210.0);
+        let stats = [a.subscribers.clone(), a.listeners.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        paint_line(ui, pos2(x, rect.top() + 100.0), &stats, body(13.0), p.dim, w - 210.0);
+        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, rect.top() + 130.0), vec2(w - 210.0, 40.0)))
+                                 .layout(egui::Layout::left_to_right(Align::Center)));
+        if !a.songs.is_empty() && self.pill(&mut b, &format!("{}  Play", ph::PLAY), true).clicked() {
+            self.play_list(&a.songs, 0);
+        }
+        if let Some(rid) = a.radio_id.clone() {
+            if self.pill(&mut b, &format!("{}  Radio", ph::RADIO), false).clicked() {
+                self.task(move |yt| yt.watch(None, Some(&rid), true, 50), |app, r| match r {
+                    Ok(w) if !w.tracks.is_empty() => {
+                        app.queue = w.tracks;
+                        app.play_index(0);
+                    }
+                    _ => app.toast("Couldn't start the artist radio", 4.0),
+                });
+            }
+        }
+        ui.add_space(16.0);
+        if !a.songs.is_empty() {
+            ui.label(RichText::new("Top songs").font(bold(19.0)).color(p.fg));
+            ui.add_space(6.0);
+            self.track_rows(ui, &a.songs, true, false);
+        }
+        for (i, s) in a.shelves.iter().enumerate() {
+            self.shelf(ui, &s.title, &s.items, &format!("art{i}"));
+        }
+        if !a.description.is_empty() {
+            ui.add_space(18.0);
+            ui.label(RichText::new("About").font(bold(19.0)).color(p.fg));
+            ui.add(egui::Label::new(RichText::new(&a.description).color(p.dim)).wrap());
+        }
+    }
+
+    fn page_library(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        self.heading(ui, "Library", if self.authed { "Saved in Audex, and your YouTube Music playlists" } else { "Saved in Audex" });
+        let saved = self.saved();
+        let songs: Vec<Item> = saved.iter().filter(|x| x.is_song()).cloned().collect();
+        let other: Vec<Item> = saved.iter().filter(|x| !x.is_song()).cloned().collect();
+        if let Some(mine) = self.my_playlists.clone() {
+            let mut mine = mine;
+            if self.authed {
+                mine.insert(0, Item { kind: "playlist".into(), id: "LM".into(), title: "Liked Music".into(), artist: "YouTube Music".into(), ..Default::default() });
+            }
+            self.shelf(ui, "Your playlists", &mine, "mine");
+        }
+        if !other.is_empty() {
+            self.shelf(ui, "Saved", &other, "saved");
+        }
+        ui.add_space(18.0);
+        ui.label(RichText::new(format!("Liked songs · {}", songs.len())).font(bold(19.0)).color(p.fg));
+        ui.add_space(6.0);
+        if songs.is_empty() {
+            ui.label(RichText::new(format!("Tap {} on a song to keep it here.", ph::HEART)).color(p.dim));
+        }
+        self.track_rows(ui, &songs, true, false);
+        let hist: Vec<Item> = self.s.get("history").as_array().map(|a| a.iter().filter_map(Item::from_value).collect()).unwrap_or_default();
+        if !hist.is_empty() {
+            ui.add_space(18.0);
+            ui.label(RichText::new("History").font(bold(19.0)).color(p.fg));
+            ui.add_space(6.0);
+            self.track_rows(ui, &hist, false, false);
+        }
+    }
+
+    fn page_queue(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Queue").font(bold(28.0)).color(p.fg));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if !self.queue.is_empty() && self.pill(ui, "Clear", false).clicked() {
+                    let cur = self.current().cloned();
+                    self.queue = cur.into_iter().collect();
+                    self.index = if self.queue.is_empty() { -1 } else { 0 };
+                    self.save();
+                }
+                let auto = self.s.bool("autoplay");
+                if self.pill(ui, if auto { "Autoplay on" } else { "Autoplay off" }, auto).clicked() {
+                    self.s.set("autoplay", json!(!auto));
+                    self.s.save();
+                }
+            });
+        });
+        ui.label(RichText::new(format!("{} songs", self.queue.len())).color(p.dim));
+        ui.add_space(10.0);
+        if self.queue.is_empty() {
+            ui.label(RichText::new("Nothing queued. Right-click a song and pick “Add to queue”.").color(p.dim));
+            return;
+        }
+        let q = self.queue.clone();
+        self.track_rows(ui, &q, true, true);
+        if self.radio_loading.is_some() {
+            self.spinner_text(ui, "Finding more songs…");
+        }
+    }
+
+    fn page_now(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let Some(t) = self.current().cloned() else {
+            ui.add_space(80.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(ph::DISC).font(icon_font(64.0, false)).color(p.faint));
+                ui.label(RichText::new("Nothing playing").font(bold(22.0)).color(p.fg));
+                ui.label(RichText::new("Pick a song from Home or Search.").color(p.dim));
+            });
+            return;
+        };
+        let full = ui.max_rect();
+        let col = t.thumb.as_deref().map(|u| sized(u, 544)).and_then(|u| self.img.colour(&u)).unwrap_or(p.card);
+        let _ = col;
+        let side = (full.height() - 210.0).min(full.width() * 0.42).clamp(160.0, 460.0);
+        ui.add_space(20.0);
+        ui.vertical_centered(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+            ui.painter().rect_filled(r.translate(vec2(0.0, 10.0)).expand(6.0), 26.0, Color32::from_black_alpha(40));
+            self.cover(ui, r, t.thumb.as_deref(), 720, 20.0);
+            ui.add_space(18.0);
+            ui.label(RichText::new(&t.title).font(bold(26.0)).color(p.fg));
+            let ar = ui.add(egui::Label::new(RichText::new(&t.artist).font(body(15.0)).color(p.dim)).sense(Sense::click()));
+            if ar.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let a = t.aid.clone();
+                self.open_artist(&a);
+            }
+            if !t.album.is_empty() {
+                ui.label(RichText::new(&t.album).font(body(13.0)).color(p.faint));
+            }
+            ui.add_space(14.0);
+            // visualiser: the 10 EQ bands, measured live
+            let bw = 10.0 * 14.0 + 9.0 * 6.0;
+            let (vr, _) = ui.allocate_exact_size(vec2(bw, 48.0), Sense::hover());
+            for i in 0..10 {
+                let h = 4.0 + self.viz[i] * 44.0;
+                let x = vr.left() + i as f32 * 20.0;
+                let br = Rect::from_min_max(pos2(x, vr.bottom() - h), pos2(x + 14.0, vr.bottom()));
+                ui.painter().rect_filled(br, 4.0, mix(p.accent, p.fg, i as f32 / 20.0));
+            }
+        });
+        if self.viz_on && !self.paused {
+            for v in &mut self.viz {
+                *v *= 0.96;
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+
+    fn page_lyrics(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let Some(t) = self.current().cloned() else {
+            self.heading(ui, "Lyrics", "Play something to see its lyrics.");
+            return;
+        };
+        ui.label(RichText::new(&t.title).font(bold(22.0)).color(p.fg));
+        ui.label(RichText::new(&t.artist).color(p.dim));
+        ui.add_space(14.0);
+        if self.lyr_loading.as_deref() == Some(&t.id) {
+            self.spinner_text(ui, "Looking for lyrics…");
+            return;
+        }
+        let Some((_, Some(l))) = self.lyr.clone() else {
+            ui.label(RichText::new("No lyrics found for this song.").color(p.dim));
+            return;
+        };
+        let pos = self.seek_drag.unwrap_or(self.pos);
+        let cur = lyrics::current_line(&l, pos);
+        let mut seek = None;
+        for (i, (time, line)) in l.lines.iter().enumerate() {
+            let on = cur == Some(i);
+            let past = cur.is_some_and(|c| i < c);
+            let text = if line.is_empty() { "♪" } else { line.as_str() };
+            let col = if !l.synced { p.fg } else if on { p.fg } else if past { p.faint } else { p.dim };
+            let size = if l.synced { if on { 30.0 } else { 26.0 } } else { 18.0 };
+            let r = ui.add(egui::Label::new(RichText::new(text).font(bold(size)).color(col)).wrap().sense(Sense::click()));
+            if on && self.lyr_follow {
+                r.scroll_to_me(Some(Align::Center));
+            }
+            if let Some(tm) = time {
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    seek = Some(*tm);
+                }
+            }
+            ui.add_space(if l.synced { 10.0 } else { 4.0 });
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new(&l.source).font(body(12.0)).color(p.faint));
+        if let Some(s) = seek {
+            self.seek_to(s);
+        }
+        if l.synced && !self.paused {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn page_eq(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Studio EQ").font(bold(28.0)).color(p.fg));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let on = self.s.bool("eq_enabled");
+                if self.pill(ui, if on { "On" } else { "Off" }, on).clicked() {
+                    self.s.set("eq_enabled", json!(!on));
+                    changed = true;
+                }
+                let k = self.s.bool("karaoke");
+                if self.pill(ui, "Karaoke", k).on_hover_text("Turns the vocals down").clicked() {
+                    self.s.set("karaoke", json!(!k));
+                    changed = true;
+                }
+            });
+        });
+        ui.label(RichText::new("Shape the sound. Changes apply instantly.").color(p.dim));
+        ui.add_space(12.0);
+        let cur = self.s.str("eq_preset");
+        ui.horizontal_wrapped(|ui| {
+            for (name, g, bass, treble) in EQ_PRESETS {
+                if self.pill(ui, name, cur == name).clicked() {
+                    self.s.set("eq_preset", json!(name));
+                    self.s.set("eq_gains", json!(g));
+                    self.s.set("eq_bass", json!(bass));
+                    self.s.set("eq_treble", json!(treble.max(-12.0)));
+                    self.s.set("eq_enabled", json!(true));
+                    changed = true;
+                }
+            }
+        });
+        ui.add_space(18.0);
+        let mut gains: Vec<f64> = self.s.get("eq_gains").as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or(vec![0.0; 10]);
+        egui::Frame::new().fill(p.card).corner_radius(16.0).stroke(Stroke::new(1.0, p.line)).inner_margin(18).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.spacing_mut().slider_width = 170.0;
+                for (i, g) in gains.iter_mut().enumerate() {
+                    ui.vertical(|ui| {
+                        ui.set_width(44.0);
+                        ui.label(RichText::new(format!("{:+.0}", g)).font(FontId::monospace(11.0)).color(p.dim));
+                        if ui.add(egui::Slider::new(g, -12.0..=12.0).vertical().show_value(false).step_by(0.5).trailing_fill(false)).changed() {
+                            changed = true;
+                        }
+                        ui.label(RichText::new(mpv::EQ_LABELS[i]).font(body(11.5)).color(p.faint));
+                    });
+                }
+            });
+        });
+        if changed {
+            self.s.set("eq_gains", json!(gains));
+        }
+        ui.add_space(16.0);
+        egui::Grid::new("eqx").num_columns(2).spacing([24.0, 14.0]).show(ui, |ui| {
+            for (k, label, lo, hi, unit) in [("eq_bass", "Bass boost", 0.0, 15.0, " dB"), ("eq_treble", "Treble", -12.0, 12.0, " dB"),
+                                             ("eq_preamp", "Preamp", -12.0, 12.0, " dB"), ("eq_width", "Stereo width", 0.0, 2.5, "×")] {
+                ui.label(RichText::new(label).color(p.fg));
+                let mut v = self.s.f64(k);
+                if ui.add(egui::Slider::new(&mut v, lo..=hi).suffix(unit).step_by(0.1)).changed() {
+                    self.s.set(k, json!(v));
+                    changed = true;
+                }
+                ui.end_row();
+            }
+            for (k, label) in [("eq_leveler", "Volume leveler"), ("eq_crossfeed", "Headphone crossfeed")] {
+                ui.label(RichText::new(label).color(p.fg));
+                let mut v = self.s.bool(k);
+                if ui.checkbox(&mut v, "").changed() {
+                    self.s.set(k, json!(v));
+                    changed = true;
+                }
+                ui.end_row();
+            }
+        });
+        if changed {
+            self.eq_dirty = Some(core::now() + 0.15);
+        }
+    }
+
+    fn page_wrapped(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        self.heading(ui, "Wrapped", "Your listening, counted on this computer (songs played 30 seconds or more).");
+        ui.horizontal(|ui| {
+            for (k, l) in [("month", "This month"), ("year", "This year"), ("all", "All time")] {
+                if self.pill(ui, l, self.wrapped_period == k).clicked() {
+                    self.wrapped_period = k;
+                }
+            }
+        });
+        ui.add_space(14.0);
+        let plays: Vec<Value> = std::fs::read_to_string(core::data("plays.jsonl")).unwrap_or_default().lines()
+            .filter_map(|l| serde_json::from_str(l).ok()).collect();
+        use chrono::{Datelike, TimeZone};
+        let now = chrono::Local::now();
+        let keep: Vec<&Value> = plays.iter().filter(|x| {
+            let Some(t) = x["t"].as_i64().and_then(|t| chrono::Local.timestamp_opt(t, 0).single()) else { return false };
+            match self.wrapped_period {
+                "month" => t.year() == now.year() && t.month() == now.month(),
+                "year" => t.year() == now.year(),
+                _ => true,
+            }
+        }).collect();
+        let mins: i64 = keep.iter().map(|x| x["s"].as_i64().unwrap_or(0)).sum::<i64>() / 60;
+        let mut songs: std::collections::HashMap<String, (usize, Item)> = Default::default();
+        let mut artists: std::collections::HashMap<String, usize> = Default::default();
+        for x in &keep {
+            let it = Item { kind: "song".into(), id: x["id"].as_str().unwrap_or("").into(), title: x["title"].as_str().unwrap_or("").into(),
+                             artist: x["artist"].as_str().unwrap_or("").into(), thumb: x["thumb"].as_str().map(String::from), ..Default::default() };
+            if it.id.is_empty() {
+                continue;
+            }
+            let a = it.artist.split(", ").next().unwrap_or("").to_string();
+            if !a.is_empty() {
+                *artists.entry(a).or_default() += 1;
+            }
+            songs.entry(it.id.clone()).or_insert((0, it)).0 += 1;
+        }
+        let mut top: Vec<(usize, Item)> = songs.into_values().collect();
+        top.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut ta: Vec<(String, usize)> = artists.into_iter().collect();
+        ta.sort_by(|a, b| b.1.cmp(&a.1));
+        ui.horizontal(|ui| {
+            for (n, l) in [(mins.to_string(), "minutes"), (keep.len().to_string(), "plays"), (top.len().to_string(), "different songs")] {
+                egui::Frame::new().fill(p.card).corner_radius(16.0).stroke(Stroke::new(1.0, p.line)).inner_margin(18).show(ui, |ui| {
+                    ui.set_min_width(150.0);
+                    ui.label(RichText::new(n).font(bold(30.0)).color(p.accent));
+                    ui.label(RichText::new(l).color(p.dim));
+                });
+            }
+        });
+        if keep.is_empty() {
+            ui.add_space(12.0);
+            ui.label(RichText::new("Nothing yet for this period: listen for a while and come back.").color(p.dim));
+            return;
+        }
+        ui.add_space(18.0);
+        ui.label(RichText::new("Top artists").font(bold(19.0)).color(p.fg));
+        for (i, (a, n)) in ta.iter().take(5).enumerate() {
+            ui.label(RichText::new(format!("{}.  {a}   ·  {n} plays", i + 1)).font(body(15.0)).color(p.fg));
+        }
+        ui.add_space(18.0);
+        ui.label(RichText::new("Top songs").font(bold(19.0)).color(p.fg));
+        let list: Vec<Item> = top.iter().take(10).map(|(n, it)| Item { dur: format!("{n}×"), ..it.clone() }).collect();
+        self.track_rows(ui, &list, true, false);
+    }
+
+    fn page_settings(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        self.heading(ui, "Settings", "");
+        let section = |ui: &mut Ui, t: &str| {
+            ui.add_space(14.0);
+            ui.label(RichText::new(t).font(bold(17.0)).color(p.fg));
+            ui.add_space(6.0);
+        };
+        section(ui, "Theme");
+        let w = ui.available_width();
+        let cols = ((w + 12.0) / 150.0).floor().max(1.0) as usize;
+        for row in THEMES.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for t in row {
+                    let tp = Pal::of(t.name);
+                    let (r, resp) = ui.allocate_exact_size(vec2(138.0, 64.0), Sense::click());
+                    ui.painter().rect_filled(r, 12.0, tp.bg);
+                    let on = self.pal.name == t.name;
+                    ui.painter().rect_stroke(r, 12.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { p.accent } else { p.line }), StrokeKind::Inside);
+                    ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(30.0, 44.0)), 6.0, tp.side);
+                    ui.painter().circle_filled(r.min + vec2(56.0, 22.0), 7.0, tp.accent);
+                    ui.painter().text(r.min + vec2(48.0, 44.0), Align2::LEFT_CENTER, t.name, bold(12.0), tp.fg);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.set_theme(t.name);
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
+        section(ui, "Playback");
+        for (k, label) in [("autoplay", "Autoplay similar songs when the queue ends"), ("visualizer", "Visualiser on Now Playing")] {
+            let mut v = self.s.get(k).as_bool().unwrap_or(true);
+            if ui.checkbox(&mut v, RichText::new(label).color(p.fg)).changed() {
+                self.s.set(k, json!(v));
+                self.s.save();
+                self.send(Cmd::Af(mpv::af_chain(&self.s, self.viz_on)));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Open on").color(p.fg));
+            for (k, l) in [("home", "Home"), ("now", "Now Playing")] {
+                if self.pill(ui, l, self.s.str("start_page") == k).clicked() {
+                    self.s.set("start_page", json!(k));
+                    self.s.save();
+                }
+            }
+        });
+        section(ui, "Account");
+        ui.label(RichText::new(if self.authed { "Connected to YouTube Music." } else { "Not connected. Sign in with the Audex app for now: this preview uses the same account." }).color(p.dim));
+        section(ui, "App");
+        ui.label(RichText::new(format!("Audex {} (Rust preview)", core::version_name(core::build_number()))).color(p.dim));
+        ui.horizontal(|ui| {
+            if self.pill(ui, "Open data folder", false).clicked() {
+                open_path(&core::DATA_DIR);
+            }
+            if self.pill(ui, "GitHub", false).clicked() {
+                open_path(std::path::Path::new(core::GITHUB_URL));
+            }
+        });
+    }
+}
+
+fn open_path(p: &std::path::Path) {
+    let prog = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = core::command(prog).arg(p).spawn();
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(j) = self.jobs.try_recv() {
+            j(self);
+        }
+        self.handle_events();
+        self.img.pump(ctx);
+        let p = self.pal;
+        // keys
+        let typing = ctx.wants_keyboard_input();
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::COMMAND, egui::Key::K) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::F) {
+                self.focus_search = true;
+            }
+        });
+        if !typing {
+            let (sp, nx, pv, back) = ctx.input(|i| (i.key_pressed(egui::Key::Space),
+                                                   i.modifiers.command && i.key_pressed(egui::Key::ArrowRight),
+                                                   i.modifiers.command && i.key_pressed(egui::Key::ArrowLeft),
+                                                   i.pointer.button_pressed(egui::PointerButton::Extra1) || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))));
+            if sp {
+                self.toggle();
+            }
+            if nx {
+                self.next(false);
+            }
+            if pv {
+                self.prev();
+            }
+            if back {
+                if let Some(b) = self.back.pop() {
+                    self.page = b;
+                }
+            }
+        }
+        let title = self.current().map(|t| format!("{} · Audex", t.title)).unwrap_or("Audex".into());
+        if title != self.title_set {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title_set = title;
+        }
+        if matches!(self.page, Page::Lyrics | Page::Now) && self.current().is_some() {
+            self.load_lyrics();
+        }
+        if self.home_state == 0 && self.page == Page::Home {
+            self.load_home();
+        }
+
+        let shell = egui::Frame::new().fill(p.shell);
+        egui::TopBottomPanel::top("top").exact_height(62.0).frame(shell.inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 8 }))
+            .show_separator_line(false).show(ctx, |ui| self.top_bar(ui));
+        egui::TopBottomPanel::bottom("player").exact_height(104.0).frame(shell.inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 12 }))
+            .show_separator_line(false).show(ctx, |ui| {
+                egui::Frame::new().fill(p.side).corner_radius(22.0).stroke(Stroke::new(1.0, p.line)).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.player(ui);
+                });
+            });
+        let small = self.s.bool("sidebar_small");
+        egui::SidePanel::left("side").exact_width(if small { 84.0 } else { 236.0 }).resizable(false).show_separator_line(false)
+            .frame(shell.inner_margin(egui::Margin { left: 12, right: 0, top: 0, bottom: 6 })).show(ctx, |ui| {
+                egui::Frame::new().fill(p.side).corner_radius(20.0).stroke(Stroke::new(1.0, p.line)).inner_margin(12).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.sidebar(ui);
+                });
+            });
+        if self.s.bool("panel_on") {
+            egui::SidePanel::right("panel").exact_width(296.0).resizable(false).show_separator_line(false)
+                .frame(shell.inner_margin(egui::Margin { left: 0, right: 12, top: 0, bottom: 6 })).show(ctx, |ui| {
+                    egui::Frame::new().fill(p.side).corner_radius(20.0).stroke(Stroke::new(1.0, p.line))
+                        .inner_margin(egui::Margin { left: 20, right: 20, top: 0, bottom: 12 }).show(ui, |ui| {
+                            ui.set_min_size(ui.available_size());
+                            egui::ScrollArea::vertical().id_salt("panel").show(ui, |ui| self.panel(ui));
+                        });
+                });
+        }
+        egui::CentralPanel::default().frame(shell.inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 6 })).show(ctx, |ui| {
+            egui::Frame::new().fill(p.bg).corner_radius(22.0).stroke(Stroke::new(1.0, p.line)).show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                let page = self.page;
+                if page == Page::Now {
+                    // soft wash of the cover colour, fading down
+                    let fr = ui.max_rect();
+                    if let Some(col) = self.current().and_then(|t| t.thumb.clone()).map(|u| sized(&u, 720)).and_then(|u| self.img.colour(&u)) {
+                        for k in 0..12 {
+                            let f = k as f32 / 12.0;
+                            let r = Rect::from_min_max(fr.min, pos2(fr.right(), fr.top() + fr.height() * (0.75 - f * 0.6)));
+                            ui.painter().rect_filled(r, 22.0, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 9));
+                        }
+                    }
+                    let r = ui.max_rect().shrink(24.0);
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                    self.page_now(&mut c);
+                    return;
+                }
+                egui::ScrollArea::vertical().id_salt(format!("{page:?}")).auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 28, top: 24, bottom: 24 }).show(ui, |ui| {
+                        if page == Page::Lyrics {
+                            let wheel = ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.0);
+                            if wheel {
+                                self.lyr_follow = false;
+                            }
+                        }
+                        match page {
+                            Page::Home => self.page_home(ui),
+                            Page::Search => self.page_search(ui),
+                            Page::Collection => self.page_collection(ui),
+                            Page::Artist => self.page_artist(ui),
+                            Page::Library => self.page_library(ui),
+                            Page::Queue => self.page_queue(ui),
+                            Page::Lyrics => self.page_lyrics(ui),
+                            Page::Eq => self.page_eq(ui),
+                            Page::Wrapped => self.page_wrapped(ui),
+                            Page::Settings => self.page_settings(ui),
+                            Page::Now => {}
+                        }
+                    });
+                });
+            });
+        });
+        // toast
+        if let Some((text, until)) = self.toast.clone() {
+            if core::now() > until {
+                self.toast = None;
+            } else {
+                egui::Area::new(egui::Id::new("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -120.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+                    egui::Frame::new().fill(p.card2).corner_radius(14.0).stroke(Stroke::new(1.0, p.line)).inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
+                        ui.set_max_width(520.0);
+                        ui.add(egui::Label::new(RichText::new(text).color(p.fg)).wrap());
+                    });
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        if !self.paused && !self.idle {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_play();
+        self.save();
+        self.send(Cmd::Quit);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+/// Segoe UI on Windows (like the Python build); the icon font for both weights; a filled set for the play button.
+fn egui_extras_fonts(ctx: &egui::Context) {
+    let mut f = egui::FontDefinitions::default();
+    let load = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok());
+    let windir = std::env::var("WINDIR").unwrap_or("C:\\Windows".into());
+    let reg = load(&[&format!("{windir}\\Fonts\\segoeui.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]);
+    let bld = load(&[&format!("{windir}\\Fonts\\seguisb.ttf"), &format!("{windir}\\Fonts\\segoeuib.ttf"),
+                     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]);
+    if let Some(r) = reg {
+        f.font_data.insert("ui".into(), egui::FontData::from_owned(r).into());
+        f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "ui".into());
+    }
+    let mut bold_fam = vec![];
+    if let Some(b) = bld {
+        f.font_data.insert("ui-bold".into(), egui::FontData::from_owned(b).into());
+        bold_fam.push("ui-bold".to_string());
+    }
+    f.font_data.insert("phosphor".into(), egui_phosphor::Variant::Regular.font_data().into());
+    f.font_data.insert("phosphor-fill".into(), egui_phosphor::Variant::Fill.font_data().into());
+    let prop = f.families[&FontFamily::Proportional].clone();
+    f.families.get_mut(&FontFamily::Proportional).unwrap().insert(1, "phosphor".into());
+    bold_fam.push("phosphor".into());
+    bold_fam.extend(prop.iter().cloned());
+    f.families.insert(FontFamily::Name("bold".into()), bold_fam);
+    let mut fill = vec!["phosphor-fill".to_string()];
+    fill.extend(prop);
+    f.families.insert(FontFamily::Name("fill".into()), fill);
+    ctx.set_fonts(f);
+}
+
+pub fn apply_style(ctx: &egui::Context, p: &Pal) {
+    let mut v = if p.light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.panel_fill = p.shell;
+    v.window_fill = p.card;
+    v.window_stroke = Stroke::new(1.0, p.line);
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(12);
+    v.extreme_bg_color = p.side;
+    v.faint_bg_color = p.card;
+    v.selection.bg_fill = p.accent;
+    v.selection.stroke = Stroke::new(1.0, p.on_accent);
+    v.hyperlink_color = p.accent;
+    v.override_text_color = None;
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.fg);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    for (w, fill) in [(&mut v.widgets.inactive, p.card2), (&mut v.widgets.hovered, p.hover), (&mut v.widgets.active, p.accent), (&mut v.widgets.open, p.hover)] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.corner_radius = CornerRadius::same(10);
+        w.fg_stroke = Stroke::new(1.0, p.fg);
+        w.bg_stroke = Stroke::NONE;
+    }
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.slider_trailing_fill = true;
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(70) };
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.button_padding = vec2(12.0, 7.0);
+        s.spacing.menu_margin = egui::Margin::same(8);
+        s.spacing.item_spacing = vec2(8.0, 6.0);
+        s.interaction.selectable_labels = false;
+    });
+}

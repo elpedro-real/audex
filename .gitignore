@@ -6,3 +6,4 @@ dist/
 YTM-Lite-Windows.zip
 .tools/
 .pack/
+audex-rs/target/

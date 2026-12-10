@@ -142,6 +142,7 @@ Set-Content -NoNewline -Encoding ASCII ".pack\build.txt" "$n"
     --exclude-module unittest --exclude-module pydoc
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 $exe = Join-Path $PSScriptRoot "dist\Audex.exe"
+if ($CI) { Copy-Item $toolsZip (Join-Path $PSScriptRoot "dist\tools.zip") -Force }   # the Rust preview packs the same tools
 Remove-Item $tools, $toolsZip -Recurse -Force
 
 # --- 6. Shortcut ----------------------------------------------------------------
