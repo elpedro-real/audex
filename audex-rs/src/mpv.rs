@@ -261,7 +261,7 @@ pub enum Cmd {
     Quit,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub pos: Option<f64>,
     pub dur: Option<f64>,
@@ -301,6 +301,7 @@ fn run(mut m: Mpv, rx: Receiver<Cmd>, out: Sender<Event>, wake: impl Fn()) {
     let mut heard = false;
     let mut viz = false;
     let mut last_status = Instant::now() - Duration::from_secs(1);
+    let mut last_sent: Option<Status> = None;
     let _ = m.request(json!(["disable_event", "all"]));
     let res: Result<(), String> = (|| loop {
         let timeout = Duration::from_millis(if viz { 33 } else { 500 });
@@ -407,8 +408,12 @@ fn run(mut m: Mpv, rx: Receiver<Cmd>, out: Sender<Event>, wake: impl Fn()) {
             channels: if idle { None } else { m.get("audio-params/channel-count")?.as_i64() },
             loading: state == "loading" || (!idle && pos.is_none()),
         };
-        let _ = out.send(Event::Status(st));
-        wake();
+        // only wake the window when something changed (an idle window then costs no CPU)
+        if last_sent.as_ref() != Some(&st) {
+            last_sent = Some(st.clone());
+            let _ = out.send(Event::Status(st));
+            wake();
+        }
     })();
     if let Err(e) = res {
         let _ = out.send(Event::Fatal(format!("Lost connection to mpv: {e}")));
