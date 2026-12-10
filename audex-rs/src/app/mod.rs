@@ -10,7 +10,7 @@ mod overlay;
 mod presence;
 mod settings;
 mod spot;
-mod stubs;
+mod together;
 mod widgets;
 
 use crate::core::{self, Settings};
@@ -232,6 +232,7 @@ pub(crate) struct Extra {
     pub rpc: presence::Presence,
     pub spotify: Option<Arc<crate::spotify::SpotifyAccount>>,
     pub sp_pick: Option<Vec<crate::spotify::SpList>>,
+    pub lt: together::Lt,
     pub sp_sync_at: f64,
     pub toast_open: Option<std::path::PathBuf>,
     pub tb: overlay::Tb,
@@ -546,6 +547,7 @@ impl App {
         self.cf_stop();
         self.install_update(); // a downloaded update installs on the way out
         self.rpc_close();
+        self.lt_shutdown();
         self.send(Cmd::Quit);
         win::keep_awake(false);
         win::remove();
@@ -650,6 +652,8 @@ impl App {
         self.prefetch();
         if self.index < 0 {
             self.play_index(self.queue.len() - 1);
+        } else {
+            self.lt_acted(None);
         }
     }
 
@@ -680,11 +684,12 @@ impl App {
         h.truncate(60);
         self.s.set("history", Value::Array(h));
         self.save();
-        if self.s.bool("autoplay") && self.queue.len() - i <= 2 {
+        if self.s.bool("autoplay") && self.queue.len() - i <= 2 && !self.lt_follower() {
             self.fetch_radio();
         }
         self.prefetch();
         self.load_lyrics();
+        self.lt_acted(Some(false));
     }
 
     fn start_track(&mut self, vid: &str) {
@@ -785,6 +790,9 @@ impl App {
     }
 
     fn next(&mut self, auto: bool) {
+        if auto && self.lt_follower() {
+            return; // in a room, only the player everyone follows moves on by itself
+        }
         if self.queue.is_empty() {
             return;
         }
@@ -825,6 +833,7 @@ impl App {
         self.pos = t;
         self.last_pos = t;
         self.send(Cmd::Seek(t));
+        self.lt_acted(None);
     }
 
     fn toggle(&mut self) {
@@ -838,8 +847,10 @@ impl App {
             self.play_index(self.index as usize);
             return;
         }
+        let was_playing = !self.paused;
         self.send(Cmd::Toggle);
         self.paused = !self.paused;
+        self.lt_acted(Some(was_playing));
     }
 
     fn start_radio(&mut self, it: &Item) {
@@ -887,6 +898,7 @@ impl App {
                     self.idle = st.idle;
                     self.loading = st.loading || st.buffering;
                     self.cf_status(&st);
+                    self.lt_status(&st);
                 }
                 Event::Viz(v) => {
                     for (i, x) in v.iter().enumerate().take(10) {
@@ -1354,6 +1366,7 @@ impl App {
                 }
             }
             self.save();
+            self.lt_acted(None);
         }
     }
 
@@ -1511,9 +1524,8 @@ impl App {
         }
         child.add_space(8.0);
         let tg = self.together_label();
-        if self.top_pill(&mut child, ph::USERS_THREE, &tg, true, if self.together_on() { p.accent } else { p.dim }).clicked() {
-            self.together_menu();
-        }
+        let r = self.top_pill(&mut child, ph::USERS_THREE, &tg, true, if self.together_on() { p.accent } else { p.dim });
+        egui::Popup::menu(&r).show(|ui| self.together_menu(ui));
     }
 
     fn top_pill(&self, ui: &mut Ui, glyph: &str, label: &str, show_label: bool, icon_col: Color32) -> Response {
@@ -2044,6 +2056,7 @@ impl App {
                     self.queue = cur.into_iter().collect();
                     self.index = if self.queue.is_empty() { -1 } else { 0 };
                     self.save();
+                    self.lt_acted(None);
                 }
                 let auto = self.s.bool("autoplay");
                 if self.pill(ui, if auto { "Autoplay on" } else { "Autoplay off" }, auto).clicked() {
