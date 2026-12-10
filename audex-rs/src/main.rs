@@ -11,6 +11,7 @@ mod resolve;
 mod signin;
 mod spotify;
 mod theme;
+mod wrapped;
 mod ytm;
 
 fn icon() -> Option<egui::IconData> {

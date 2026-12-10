@@ -234,6 +234,10 @@ pub(crate) struct Extra {
     pub spotify: Option<Arc<crate::spotify::SpotifyAccount>>,
     pub sp_pick: Option<Vec<crate::spotify::SpList>>,
     pub lt: together::Lt,
+    pub wr_key: String,
+    pub wr_busy: bool,
+    pub wr_card: Option<(String, egui::TextureHandle, image::RgbaImage)>,
+    pub wr_covers: Arc<parking_lot::Mutex<std::collections::HashMap<String, image::RgbaImage>>>,
     pub sp_sync_at: f64,
     pub toast_open: Option<std::path::PathBuf>,
     pub tb: overlay::Tb,
@@ -2316,7 +2320,18 @@ impl App {
 
     fn page_wrapped(&mut self, ui: &mut Ui) {
         let p = self.pal;
-        self.heading(ui, "Wrapped", "Your listening, counted on this computer (songs played 30 seconds or more).");
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Wrapped").font(bold(28.0)).color(p.fg));
+                ui.label(RichText::new("Your listening, summed up. Save it and share it.").color(p.dim));
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if self.pill(ui, &format!("{}  Save image", ph::DOWNLOAD_SIMPLE), true).clicked() {
+                    self.save_wrapped();
+                }
+            });
+        });
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             for (k, l) in [("month", "This month"), ("year", "This year"), ("all", "All time")] {
                 if self.pill(ui, l, self.wrapped_period == k).clicked() {
@@ -2324,61 +2339,57 @@ impl App {
                 }
             }
         });
-        ui.add_space(14.0);
-        let plays: Vec<Value> = std::fs::read_to_string(core::data("plays.jsonl")).unwrap_or_default().lines()
-            .filter_map(|l| serde_json::from_str(l).ok()).collect();
-        use chrono::{Datelike, TimeZone};
-        let now = chrono::Local::now();
-        let keep: Vec<&Value> = plays.iter().filter(|x| {
-            let Some(t) = x["t"].as_i64().and_then(|t| chrono::Local.timestamp_opt(t, 0).single()) else { return false };
-            match self.wrapped_period {
-                "month" => t.year() == now.year() && t.month() == now.month(),
-                "year" => t.year() == now.year(),
-                _ => true,
-            }
-        }).collect();
-        let mins: i64 = keep.iter().map(|x| x["s"].as_i64().unwrap_or(0)).sum::<i64>() / 60;
-        let mut songs: std::collections::HashMap<String, (usize, Item)> = Default::default();
-        let mut artists: std::collections::HashMap<String, usize> = Default::default();
-        for x in &keep {
-            let it = Item { kind: "song".into(), id: x["id"].as_str().unwrap_or("").into(), title: x["title"].as_str().unwrap_or("").into(),
-                             artist: x["artist"].as_str().unwrap_or("").into(), thumb: x["thumb"].as_str().map(String::from), ..Default::default() };
-            if it.id.is_empty() {
-                continue;
-            }
-            let a = it.artist.split(", ").next().unwrap_or("").to_string();
-            if !a.is_empty() {
-                *artists.entry(a).or_default() += 1;
-            }
-            songs.entry(it.id.clone()).or_insert((0, it)).0 += 1;
+        ui.add_space(10.0);
+        // (re)make the card when the period or the theme changed, or new plays were counted
+        let stamp = std::fs::metadata(core::data("plays.jsonl")).and_then(|m| m.modified()).ok();
+        let key = format!("{}|{:?}|{:?}|{:?}", self.wrapped_period, p.accent, p.accent2, stamp);
+        if self.x.wr_key != key && !self.x.wr_busy {
+            self.x.wr_busy = true;
+            let (c1, c2) = ([p.accent.r(), p.accent.g(), p.accent.b()], [p.accent2.r(), p.accent2.g(), p.accent2.b()]);
+            let period = self.wrapped_period;
+            let cache = self.x.wr_covers.clone();
+            let k2 = key.clone();
+            self.task(move |_| {
+                let st = crate::wrapped::stats(&crate::wrapped::load_plays(), period);
+                let cv = crate::wrapped::covers(&st, &mut cache.lock());
+                Ok((st.clone(), crate::wrapped::render(&st, &cv, c1, c2)))
+            }, move |a, r: Result<(crate::wrapped::Stats, image::RgbaImage), String>| {
+                a.x.wr_busy = false;
+                a.x.wr_key = k2;
+                if let Ok((st, im)) = r {
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw());
+                    let tex = a.ctx.load_texture("wrapped", ci, egui::TextureOptions::LINEAR);
+                    a.x.wr_card = Some((st.label.clone(), tex, im));
+                }
+            });
         }
-        let mut top: Vec<(usize, Item)> = songs.into_values().collect();
-        top.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut ta: Vec<(String, usize)> = artists.into_iter().collect();
-        ta.sort_by(|a, b| b.1.cmp(&a.1));
-        ui.horizontal(|ui| {
-            for (n, l) in [(mins.to_string(), "minutes"), (keep.len().to_string(), "plays"), (top.len().to_string(), "different songs")] {
-                egui::Frame::new().fill(p.card).corner_radius(16.0).stroke(Stroke::new(1.0, p.line)).inner_margin(18).show(ui, |ui| {
-                    ui.set_min_width(150.0);
-                    ui.label(RichText::new(n).font(bold(30.0)).color(p.accent));
-                    ui.label(RichText::new(l).color(p.dim));
-                });
-            }
-        });
-        if keep.is_empty() {
-            ui.add_space(12.0);
-            ui.label(RichText::new("Nothing yet for this period: listen for a while and come back.").color(p.dim));
+        let Some((_, tex, _)) = &self.x.wr_card else {
+            self.spinner_text(ui, "Making your Wrapped…");
             return;
+        };
+        let avail = ui.available_size();
+        let h = (avail.y - 8.0).max(300.0);
+        let mut size = vec2(h * 1080.0 / 1920.0, h);
+        if size.x > avail.x {
+            size = vec2(avail.x, avail.x * 1920.0 / 1080.0);
         }
-        ui.add_space(18.0);
-        ui.label(RichText::new("Top artists").font(bold(19.0)).color(p.fg));
-        for (i, (a, n)) in ta.iter().take(5).enumerate() {
-            ui.label(RichText::new(format!("{}.  {a}   ·  {n} plays", i + 1)).font(body(15.0)).color(p.fg));
+        let tex = tex.clone();
+        ui.add(egui::Image::new(&tex).fit_to_exact_size(size).corner_radius(14.0));
+    }
+
+    fn save_wrapped(&mut self) {
+        let Some((label, _, im)) = &self.x.wr_card else { return };
+        let folder = self.download_dir();
+        let path = folder.join(format!("{}.png", downloads::safe_name(&format!("Audex Wrapped - {label}"))));
+        let r = std::fs::create_dir_all(&folder).map_err(|e| e.to_string())
+            .and_then(|_| image::DynamicImage::ImageRgba8(im.clone()).to_rgb8().save(&path).map_err(|e| e.to_string()));
+        match r {
+            Ok(()) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.toast_open(&format!("Saved {name}  ·  click to show"), 7.0, path);
+            }
+            Err(e) => self.toast(&format!("Couldn't save it: {e}"), 6.0),
         }
-        ui.add_space(18.0);
-        ui.label(RichText::new("Top songs").font(bold(19.0)).color(p.fg));
-        let list: Vec<Item> = top.iter().take(10).map(|(n, it)| Item { dur: format!("{n}×"), ..it.clone() }).collect();
-        self.track_rows(ui, &list, true, false);
     }
 }
 
