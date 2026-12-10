@@ -9,6 +9,7 @@ mod update;
 mod overlay;
 mod presence;
 mod settings;
+mod spot;
 mod stubs;
 mod widgets;
 
@@ -229,6 +230,9 @@ pub(crate) struct Extra {
     pub next_update_check: f64,
     pub upd_busy: bool,
     pub rpc: presence::Presence,
+    pub spotify: Option<Arc<crate::spotify::SpotifyAccount>>,
+    pub sp_pick: Option<Vec<crate::spotify::SpList>>,
+    pub sp_sync_at: f64,
     pub toast_open: Option<std::path::PathBuf>,
     pub tb: overlay::Tb,
     pub ppp: f32,
@@ -502,6 +506,13 @@ impl App {
         self.tb_tick();
         self.update_tick();
         self.rpc_tick();
+        // songs added on Spotify come over a little after start
+        if self.x.sp_sync_at == 0.0 {
+            self.x.sp_sync_at = core::now() + 20.0;
+        } else if self.x.sp_sync_at > 0.0 && core::now() >= self.x.sp_sync_at {
+            self.x.sp_sync_at = -1.0;
+            self.sync_spotify(false);
+        }
         let playing = !self.paused && !self.idle;
         win::set_state(playing, self.current().is_some());
         // keep the PC awake while playing (if asked) or in Chill mode
@@ -2511,6 +2522,7 @@ impl App {
             });
         });
         self.show_dialog(ctx);
+        self.spotify_picker(ctx);
         self.overlay_windows(ctx);
         // toast
         if let Some((text, until)) = self.toast.clone() {
