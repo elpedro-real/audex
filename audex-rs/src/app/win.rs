@@ -346,6 +346,14 @@ mod imp {
         });
     }
 
+    /// Hand memory Audex isn't using back to Windows (while it's hidden). Pages come back by themselves if needed.
+    pub fn trim_memory() {
+        unsafe {
+            let me = windows_sys::Win32::System::Threading::GetCurrentProcess();
+            windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(me, usize::MAX, usize::MAX);
+        }
+    }
+
     pub fn hide_window(hwnd: isize) {
         if hwnd != 0 {
             unsafe {
@@ -575,6 +583,7 @@ mod imp {
     }
     pub fn show_window(_h: isize) {}
     pub fn hide_window(_h: isize) {}
+    pub fn trim_memory() {}
     pub fn is_visible(_h: isize) -> bool {
         true
     }

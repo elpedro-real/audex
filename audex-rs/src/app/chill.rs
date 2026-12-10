@@ -193,7 +193,7 @@ impl App {
         }
         let t = self.current().cloned();
         let thumb = t.as_ref().and_then(|t| t.thumb.clone());
-        let big = thumb.as_deref().map(|u| crate::images::sized(u, 544));
+        let big = thumb.as_deref().map(|u| crate::images::key(u, 544));
         let (tiny, colour) = match &big {
             Some(u) => (self.img.tiny(u), self.img.colour(u)),
             None => (None, None),

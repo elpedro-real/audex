@@ -94,6 +94,7 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 <summary><b>What's new</b> (newest first)</summary>
 
 ### 10 December 2026
+- **Uses less memory**: covers are kept at the size they're shown instead of full size, and only the ones you've seen recently stay in memory. While Audex sits in the tray or is minimized, it hands unused memory back to Windows, so it takes much less there.
 - **Fixed: opening Audex from the tray froze it**: clicking the tray icon (or starting Audex again) while it was hidden could leave a blank white window. Quitting from the tray could hang the same way. Both open and close straight away now.
 - **Fixed: Settings wouldn't scroll**: you can scroll all the way down Settings again.
 - **Audex is now all Rust**: Audex.exe is now the Rust version, so it starts almost instantly, uses a fraction of the memory and never freezes while it loads. The old Python version is gone. Your copy updates to it by itself and keeps your settings, library, history and sign-in. The separate *Audex-Rust-preview.exe* download is gone too, since Audex.exe is the same thing now.

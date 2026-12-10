@@ -21,7 +21,7 @@ mod together;
 mod widgets;
 
 use crate::core::{self, Settings};
-use crate::images::{sized, Images};
+use crate::images::{key, Images};
 use crate::lyrics::{self, Lyrics};
 use crate::mpv::{self, Cmd, Engine, Event};
 use crate::resolve::Resolver;
@@ -213,6 +213,9 @@ pub struct App {
 /// Page and feature state added on top of the core player.
 #[derive(Default)]
 pub(crate) struct Extra {
+    /// when the window was last seen on screen, and whether memory was handed back since it was hidden
+    pub shown_at: f64,
+    pub trimmed: bool,
     pub acct_name: String,
     pub acct_manual: bool,
     pub acct_text: String,
@@ -517,12 +520,26 @@ impl App {
         }
     }
 
+    /// Hidden in the tray or minimized for a while: drop most covers and give the memory back to Windows.
+    fn trim_tick(&mut self) {
+        let now = core::now();
+        if self.chill || win::is_visible(self.hwnd) {
+            self.x.shown_at = now;
+            self.x.trimmed = false;
+        } else if !self.x.trimmed && now - self.x.shown_at > 8.0 {
+            self.x.trimmed = true;
+            self.img.trim(16);
+            win::trim_memory();
+        }
+    }
+
     /// Work that must happen whether or not the window is drawn.
     fn tick(&mut self) {
         while let Ok(j) = self.jobs.try_recv() {
             j(self);
         }
         self.handle_events();
+        self.trim_tick();
         self.tb_tick();
         self.update_tick();
         self.rpc_tick();
@@ -1182,7 +1199,7 @@ impl App {
 
     fn cover(&mut self, ui: &mut Ui, rect: Rect, url: Option<&str>, px: u32, radius: f32) {
         let p = self.pal;
-        match url.map(|u| sized(u, px)).and_then(|u| self.img.get(&u)) {
+        match url.map(|u| key(u, px)).and_then(|u| self.img.get(&u)) {
             Some((tex, _)) => {
                 egui::Image::new((tex, rect.size())).corner_radius(radius).paint_at(ui, rect);
             }
@@ -2105,7 +2122,7 @@ impl App {
             return;
         };
         let full = ui.max_rect();
-        let col = t.thumb.as_deref().map(|u| sized(u, 544)).and_then(|u| self.img.colour(&u)).unwrap_or(p.card);
+        let col = t.thumb.as_deref().map(|u| key(u, 544)).and_then(|u| self.img.colour(&u)).unwrap_or(p.card);
         let _ = col;
         let side = (full.height() - 210.0).min(full.width() * 0.42).clamp(160.0, 460.0);
         ui.add_space(20.0);
@@ -2557,7 +2574,7 @@ impl App {
                 if page == Page::Now {
                     // soft wash of the cover colour, fading down
                     let fr = ui.max_rect();
-                    if let Some(col) = self.current().and_then(|t| t.thumb.clone()).map(|u| sized(&u, 720)).and_then(|u| self.img.colour(&u)) {
+                    if let Some(col) = self.current().and_then(|t| t.thumb.clone()).map(|u| key(&u, 720)).and_then(|u| self.img.colour(&u)) {
                         for k in 0..12 {
                             let f = k as f32 / 12.0;
                             let r = Rect::from_min_max(fr.min, pos2(fr.right(), fr.top() + fr.height() * (0.75 - f * 0.6)));

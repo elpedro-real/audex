@@ -601,7 +601,7 @@ impl App {
             let pad = h * 0.16;
             let cs = h - 2.0 * pad;
             let cr = Rect::from_min_size(full.min + vec2(pad, pad), vec2(cs, cs));
-            match t.as_ref().and_then(|t| t.thumb.as_deref()).map(|u| crate::images::sized(u, 120)).and_then(|u| self.img.get(&u)) {
+            match t.as_ref().and_then(|t| t.thumb.as_deref()).map(|u| crate::images::key(u, 120)).and_then(|u| self.img.get(&u)) {
                 Some((tex, _)) => {
                     egui::Image::new((tex, cr.size())).corner_radius(cs / 6.0).paint_at(ui, cr);
                 }

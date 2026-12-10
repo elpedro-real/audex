@@ -98,7 +98,7 @@ impl App {
         let w = ui.available_width();
         let hh = 232.0;
         let (rect, _) = ui.allocate_exact_size(vec2(w, hh), Sense::hover());
-        let col = a.thumb.as_deref().map(|u| crate::images::sized(u, 544)).and_then(|u| self.img.colour(&u)).unwrap_or(p.accent);
+        let col = a.thumb.as_deref().map(|u| crate::images::key(u, 544)).and_then(|u| self.img.colour(&u)).unwrap_or(p.accent);
         let (ca, cb) = if p.light { (mix(Color32::WHITE, col, 0.28), mix(Color32::WHITE, p.accent2, 0.18)) }
                        else { (mix(p.card, col, 0.42), mix(p.card, p.accent2, 0.2)) };
         super::home::gradient_card(ui.painter(), rect, ca, cb, 22);

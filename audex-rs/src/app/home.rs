@@ -204,7 +204,7 @@ impl App {
         let w = ui.available_width();
         let h = 196.0;
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        let col = it.thumb.as_deref().map(|u| crate::images::sized(u, 400)).and_then(|u| self.img.colour(&u)).unwrap_or(p.accent);
+        let col = it.thumb.as_deref().map(|u| crate::images::key(u, 400)).and_then(|u| self.img.colour(&u)).unwrap_or(p.accent);
         let (a, b) = if p.light { (mix(Color32::WHITE, col, 0.28), mix(Color32::WHITE, p.accent2, 0.18)) }
                      else { (mix(p.card, col, 0.42), mix(p.card, p.accent2, 0.2)) };
         gradient_card(ui.painter(), rect, a, b, 20);
