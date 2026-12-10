@@ -1,5 +1,11 @@
 //! The window: Classic layout (top bar, sidebar, page, Now playing panel, player bar).
 
+pub mod win;
+mod account;
+mod settings;
+mod stubs;
+mod widgets;
+
 use crate::core::{self, Settings};
 use crate::images::{sized, Images};
 use crate::lyrics::{self, Lyrics};
@@ -180,6 +186,91 @@ pub struct App {
     wrapped_period: &'static str,
     eq_dirty: Option<f64>,
     title_set: String,
+    hwnd: isize,
+    last_frame: f64,
+    focused: bool,
+    awake: bool,
+    last_idle_check: f64,
+    chill: bool,
+    quitting: bool,
+    x: Extra,
+}
+
+/// Page and feature state added on top of the core player.
+#[derive(Default)]
+pub(crate) struct Extra {
+    pub acct_name: String,
+    pub acct_manual: bool,
+    pub acct_text: String,
+    pub acct_err: String,
+    pub signing_in: bool,
+    pub update_ready: Option<std::path::PathBuf>,
+    pub latest_build: Option<i64>,
+    pub auth_expired: bool,
+    pub my_pl: Option<(f64, Vec<(String, String)>)>,
+    pub my_pl_loading: bool,
+    pub lib_loading: bool,
+    pub lib_msg: String,
+    pub lib_tab: usize,
+    pub own: std::collections::HashSet<String>,
+    pub link_text: String,
+    pub dialog: Option<Dialog>,
+}
+
+type DialogCb = Box<dyn FnOnce(&mut App, String) + Send>;
+
+/// A small modal: a question (OK / Cancel) or a text prompt.
+pub(crate) struct Dialog {
+    title: String,
+    message: String,
+    entry: Option<String>,
+    ok: String,
+    danger: bool,
+    on_ok: Option<DialogCb>,
+    focus: bool,
+}
+
+impl Dialog {
+    pub fn ask(title: &str, message: &str, ok: &str, initial: &str, cb: DialogCb) -> Dialog {
+        Dialog { title: title.into(), message: message.into(), entry: Some(initial.into()), ok: ok.into(), danger: false, on_ok: Some(cb), focus: true }
+    }
+    pub fn confirm(title: &str, message: &str, ok: &str, danger: bool, cb: DialogCb) -> Dialog {
+        Dialog { title: title.into(), message: message.into(), entry: None, ok: ok.into(), danger, on_ok: Some(cb), focus: false }
+    }
+}
+
+/// The app lives behind a lock: the window draws it, and a background tick keeps playback going
+/// (next song, radio, Together …) while the window is hidden in the tray, when egui doesn't run.
+pub struct Shell(pub Arc<parking_lot::Mutex<App>>);
+
+impl Shell {
+    pub fn new(cc: &eframe::CreationContext, listener: Option<std::net::TcpListener>) -> Shell {
+        let app = Arc::new(parking_lot::Mutex::new(App::new(cc, listener)));
+        let a2 = app.clone();
+        std::thread::Builder::new().name("tick".into()).spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut a = a2.lock();
+            if a.quitting {
+                return;
+            }
+            if core::now() - a.last_frame > 0.6 {
+                a.tick();
+            }
+        }).ok();
+        Shell(app)
+    }
+}
+
+impl eframe::App for Shell {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut a = self.0.lock();
+        a.last_frame = core::now();
+        a.frame(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.0.lock().shutdown();
+    }
 }
 
 impl App {
@@ -251,8 +342,25 @@ impl App {
             wrapped_period: "month",
             eq_dirty: None,
             title_set: String::new(),
+            hwnd: win::hwnd_of(cc),
+            last_frame: core::now(),
+            focused: true,
+            awake: false,
+            last_idle_check: core::now(),
+            chill: false,
+            quitting: false,
+            x: Extra::default(),
             s,
         };
+        // tray icon, its menu, and the system-wide hotkeys
+        {
+            let tx = jobs_tx.clone();
+            let c = ctx.clone();
+            win::start(Box::new(move |cmd| {
+                let _ = tx.send(Box::new(move |a: &mut App| a.tray_cmd(cmd)));
+                c.request_repaint();
+            }), true);
+        }
         // the player
         let vol = app.s.i64("volume");
         let wake = ctx.clone();
@@ -301,6 +409,7 @@ impl App {
                 app.go(*p);
             }
         }
+        app.check_sign_in();
         app
     }
 
@@ -329,9 +438,95 @@ impl App {
     }
 
     fn show_window(&self) {
+        win::show_window(self.hwnd);
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn tray_cmd(&mut self, c: win::Cmd) {
+        match c {
+            win::Cmd::Show => self.show_window(),
+            win::Cmd::Toggle => self.toggle(),
+            win::Cmd::Next => self.next(false),
+            win::Cmd::Prev => self.prev(),
+            win::Cmd::Overlay => self.toggle_overlay(),
+            win::Cmd::Taskbar => self.toggle_taskbar(),
+            win::Cmd::Chill => self.toggle_chill(),
+            win::Cmd::Quit => self.quit(),
+        }
+    }
+
+    /// Work that must happen whether or not the window is drawn.
+    fn tick(&mut self) {
+        while let Ok(j) = self.jobs.try_recv() {
+            j(self);
+        }
+        self.handle_events();
+        let playing = !self.paused && !self.idle;
+        win::set_state(playing, self.current().is_some());
+        // keep the PC awake while playing (if asked) or in Chill mode
+        let want = self.chill || (playing && (self.s.bool("awake_playing") || self.s.i64("chill_idle") > 0));
+        if want != self.awake {
+            self.awake = want;
+            win::keep_awake(want);
+        }
+        if core::now() - self.last_idle_check > 10.0 {
+            self.last_idle_check = core::now();
+            let mins = self.s.i64("chill_idle");
+            if mins > 0 && playing && !self.chill && win::idle_seconds() >= mins as f64 * 60.0 {
+                core::log("idle -> chill mode");
+                self.toggle_chill();
+            }
+        }
+    }
+
+    fn quit(&mut self) {
+        self.shutdown();
+        std::process::exit(0);
+    }
+
+    fn shutdown(&mut self) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.flush_play();
+        self.save();
+        self.send(Cmd::Quit);
+        win::keep_awake(false);
+        win::remove();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    fn on_close_requested(&mut self, ctx: &egui::Context) {
+        if win::running() && self.s.bool("close_to_tray") {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.s.save();
+            win::hide_window(self.hwnd);
+            if !self.s.bool("tray_notified") {
+                self.s.set("tray_notified", json!(true));
+                self.s.save();
+                win::notify("Audex", "Still playing here. Click the icon to open it, right-click to quit. Ctrl+Shift+O shows the overlay.");
+            }
+        } else {
+            self.shutdown();
+        }
+    }
+
+    fn lyr_nudge(&mut self, _d: f64) {}
+    fn download(&mut self, _items: &[Item]) {}
+
+    // placeholders until the overlay / taskbar player / Chill mode land
+    fn toggle_overlay(&mut self) {}
+    fn toggle_taskbar(&mut self) {}
+    fn toggle_chill(&mut self) {}
+
+    fn vol_step(&mut self, d: f64) {
+        let v = (self.s.f64("volume") + d).clamp(0.0, 100.0);
+        self.set_volume(v);
+        self.s.save();
+        self.toast(&format!("Volume {}%", v.round()), 1.2);
     }
 
     fn save(&mut self) {
@@ -351,12 +546,8 @@ impl App {
         if p == Page::Home && self.home_state == 0 {
             self.load_home();
         }
-        if p == Page::Library && self.authed && self.my_playlists.is_none() {
-            self.my_playlists = Some(vec![]);
-            self.task(|yt| yt.library_playlists(), |a, r| match r {
-                Ok(l) => a.my_playlists = Some(l),
-                Err(e) => core::log(format!("library failed: {e}")),
-            });
+        if p == Page::Library && self.x.lib_tab == 1 && self.authed && self.my_playlists.is_none() {
+            self.refresh_account_library();
         }
         let want_viz = p == Page::Now;
         if want_viz != self.viz_on {
@@ -428,6 +619,10 @@ impl App {
         self.dur = core::secs(&t.dur);
         self.paused = false;
         self.loading = true;
+        if self.s.bool("notify_track") && !self.focused {
+            win::notify(if t.artist.is_empty() { " " } else { &t.artist }, &core::short(&t.title, 60));
+        }
+        win::tooltip(&format!("{} – {}", t.title, t.artist));
         // history
         let mut h: Vec<Value> = self.s.get("history").as_array().cloned().unwrap_or_default();
         h.retain(|x| x["id"].as_str() != Some(&t.id));
@@ -920,7 +1115,16 @@ impl App {
     }
 
     fn item_menu(&mut self, ui: &mut Ui, it: &Item) {
+        let saved = self.is_saved(it);
         if it.is_song() {
+            if ui.button(format!("{}  Play", ph::PLAY)).clicked() {
+                self.play_now(it);
+                ui.close();
+            }
+            if ui.button(format!("{}  Start radio", ph::RADIO)).clicked() {
+                self.start_radio(it);
+                ui.close();
+            }
             if ui.button(format!("{}  Play next", ph::QUEUE)).clicked() {
                 self.enqueue(it, true);
                 ui.close();
@@ -929,31 +1133,52 @@ impl App {
                 self.enqueue(it, false);
                 ui.close();
             }
-            if ui.button(format!("{}  Start radio", ph::RADIO)).clicked() {
-                self.start_radio(it);
+            ui.separator();
+            self.playlist_menu(ui, std::slice::from_ref(it));
+            let in_mine = self.page == Page::Collection && !it.svid.is_empty()
+                && self.coll.as_ref().is_some_and(|c| c.owned && c.tracks.iter().any(|t| t.svid == it.svid));
+            if in_mine && ui.button(format!("{}  Remove from this playlist", ph::TRASH)).clicked() {
+                self.remove_from_playlist(it);
                 ui.close();
             }
-            let saved = self.is_saved(it);
-            if ui.button(format!("{}  {}", ph::HEART, if saved { "Remove from Liked songs" } else { "Like" })).clicked() {
+            if ui.button(format!("{}  Go to artist", ph::USER)).clicked() {
+                self.go_to_artist(it);
+                ui.close();
+            }
+            if ui.button(format!("{}  {}", ph::HEART, if saved { "Remove from library" } else { "Save to library" })).clicked() {
                 self.toggle_saved(it);
                 ui.close();
             }
-            if !it.aid.is_empty() && ui.button(format!("{}  Go to artist", ph::USER)).clicked() {
-                let a = it.aid.clone();
-                self.open_artist(&a);
+            if ui.button(format!("{}  Download MP3", ph::DOWNLOAD_SIMPLE)).clicked() {
+                self.download(std::slice::from_ref(it));
+                ui.close();
+            }
+        } else if it.kind == "artist" {
+            if ui.button(format!("{}  Open", ph::USER)).clicked() {
+                self.open_artist(&it.id);
                 ui.close();
             }
         } else {
             if ui.button(format!("{}  Open", ph::PLAYLIST)).clicked() {
-                self.open_item(it);
+                self.open_collection(it);
                 ui.close();
             }
-            if it.kind != "artist" {
-                let saved = self.is_saved(it);
-                if ui.button(format!("{}  {}", ph::PUSH_PIN, if saved { "Remove from Library" } else { "Save to Library" })).clicked() {
-                    self.toggle_saved(it);
-                    ui.close();
-                }
+            if ui.button(format!("{}  Play", ph::PLAY)).clicked() {
+                self.play_item_collection(it, false);
+                ui.close();
+            }
+            if ui.button(format!("{}  Shuffle play", ph::SHUFFLE)).clicked() {
+                self.play_item_collection(it, true);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(format!("{}  {}", ph::PUSH_PIN, if saved { "Remove from library" } else { "Save to library" })).clicked() {
+                self.toggle_saved(it);
+                ui.close();
+            }
+            if ui.button(format!("{}  Download all as MP3", ph::DOWNLOAD_SIMPLE)).clicked() {
+                self.download_collection(it);
+                ui.close();
             }
         }
         if ui.button(format!("{}  Copy link", ph::LINK)).clicked() {
@@ -961,6 +1186,53 @@ impl App {
             self.toast("Link copied", 1.5);
             ui.close();
         }
+        if it.kind == "playlist" && self.x.own.contains(&it.id) {
+            ui.separator();
+            if ui.button(RichText::new(format!("{}  Delete playlist…", ph::TRASH)).color(self.danger_text())).clicked() {
+                self.delete_playlist(it);
+                ui.close();
+            }
+        }
+    }
+
+    /// Fetch a playlist / album and play it (from the menu, without opening it).
+    fn play_item_collection(&mut self, it: &Item, shuffle: bool) {
+        let it = it.clone();
+        self.toast("Loading…", 2.0);
+        self.task(move |yt| if it.kind == "album" || it.id.starts_with("MPREb") { yt.album(&it.id) } else if it.id == "LM" { yt.liked_songs(2000) } else { yt.playlist(&it.id, 2000) },
+            move |a, r| match r {
+                Ok(c) if !c.tracks.is_empty() => {
+                    a.s.set("shuffle", json!(shuffle));
+                    a.shuffle_next = None;
+                    let mut t = c.tracks;
+                    for x in &mut t {
+                        if x.thumb.is_none() {
+                            x.thumb = c.thumb.clone();
+                        }
+                    }
+                    let i = if shuffle { use rand::Rng; rand::thread_rng().gen_range(0..t.len()) } else { 0 };
+                    a.play_list(&t, i);
+                }
+                Ok(_) => a.toast("It's empty", 2.0),
+                Err(e) => a.toast(&format!("Couldn't load it: {e}"), 5.0),
+            });
+    }
+
+    fn go_to_artist(&mut self, it: &Item) {
+        if !it.aid.is_empty() {
+            let a = it.aid.clone();
+            self.open_artist(&a);
+            return;
+        }
+        // no artist id (e.g. from history): look the name up
+        let name = it.artist.split(", ").next().unwrap_or("").to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.task(move |yt| yt.search(&name, "artists", 1), |a, r| match r.ok().and_then(|v| v.into_iter().next()) {
+            Some(x) => a.open_artist(&x.id),
+            None => a.toast("Couldn't find that artist", 3.0),
+        });
     }
 
     /// A list of songs; clicking one plays the list from there.
@@ -985,7 +1257,7 @@ impl App {
                 x += 32.0;
             }
             let cr = Rect::from_min_size(pos2(x, rect.top() + 8.0), vec2(40.0, 40.0));
-            self.cover(ui, cr, it.thumb.as_deref(), 120, 8.0);
+            self.cover(ui, cr, it.thumb.as_deref(), 120, if it.kind == "artist" { 20.0 } else { 8.0 });
             x += 54.0;
             let right_w = 70.0 + if queue_rows { 36.0 } else { 0.0 };
             let avail = rect.right() - x - right_w;
@@ -1007,13 +1279,15 @@ impl App {
                 }
             }
             if resp.clicked() {
-                if queue_rows {
+                if !it.is_song() {
+                    self.open_item(it);
+                } else if queue_rows {
                     self.play_index(i);
                 } else {
                     self.play_list(list, i);
                 }
             }
-            if resp.hovered() {
+            if resp.hovered() && it.is_song() {
                 self.res.resolve(&it.id, 2, None);
             }
             resp.context_menu(|ui| self.item_menu(ui, it));
@@ -1622,33 +1896,60 @@ impl App {
 
     fn page_library(&mut self, ui: &mut Ui) {
         let p = self.pal;
-        self.heading(ui, "Library", if self.authed { "Saved in Audex, and your YouTube Music playlists" } else { "Saved in Audex" });
-        let saved = self.saved();
-        let songs: Vec<Item> = saved.iter().filter(|x| x.is_song()).cloned().collect();
-        let other: Vec<Item> = saved.iter().filter(|x| !x.is_song()).cloned().collect();
-        if let Some(mine) = self.my_playlists.clone() {
-            let mut mine = mine;
-            if self.authed {
-                mine.insert(0, Item { kind: "playlist".into(), id: "LM".into(), title: "Liked Music".into(), artist: "YouTube Music".into(), ..Default::default() });
+        self.heading(ui, "Library", "Your saved songs, playlists and albums.");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 130.0;
+            let r = ui.add(egui::TextEdit::singleline(&mut self.x.link_text).hint_text("Paste a YouTube / YouTube Music link (song, playlist or album) to save it")
+                .desired_width(w).margin(egui::Margin::symmetric(12, 9)));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if self.button(ui, ph::LINK, "Save link", true).clicked() || enter {
+                self.add_link();
             }
-            self.shelf(ui, "Your playlists", &mine, "mine");
+        });
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if let Some(i) = self.segmented(ui, &["Saved", "From your account"], self.x.lib_tab) {
+                self.x.lib_tab = i;
+                if i == 1 && self.authed && self.my_playlists.is_none() {
+                    self.refresh_account_library();
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if self.button(ui, ph::PLUS, "New playlist", false).clicked() {
+                    self.new_playlist(vec![]);
+                }
+                if self.button(ui, ph::LINK, "From Spotify", false).clicked() {
+                    self.import_spotify_prompt();
+                }
+            });
+        });
+        ui.add_space(12.0);
+        if self.x.lib_tab == 0 {
+            let saved: Vec<Item> = self.saved().into_iter().map(|x| {
+                let d = if x.dur.is_empty() || !x.is_song() { let mut k = x.kind.clone(); if let Some(f) = k.get_mut(0..1) { f.make_ascii_uppercase(); } k } else { x.dur.clone() };
+                Item { dur: d, ..x }
+            }).collect();
+            if saved.is_empty() {
+                ui.label(RichText::new("Nothing saved yet. Right-click anything → Save to library, or paste a link above.").color(p.dim));
+            }
+            self.track_rows(ui, &saved, false, false);
+            return;
         }
-        if !other.is_empty() {
-            self.shelf(ui, "Saved", &other, "saved");
+        if !self.authed {
+            ui.label(RichText::new("Connect your YouTube Music account in Settings to see your playlists here.").color(p.dim));
+            return;
         }
-        ui.add_space(18.0);
-        ui.label(RichText::new(format!("Liked songs · {}", songs.len())).font(bold(19.0)).color(p.fg));
-        ui.add_space(6.0);
-        if songs.is_empty() {
-            ui.label(RichText::new(format!("Tap {} on a song to keep it here.", ph::HEART)).color(p.dim));
+        if self.x.lib_loading {
+            self.spinner_text(ui, "Loading your playlists…");
+            return;
         }
-        self.track_rows(ui, &songs, true, false);
-        let hist: Vec<Item> = self.s.get("history").as_array().map(|a| a.iter().filter_map(Item::from_value).collect()).unwrap_or_default();
-        if !hist.is_empty() {
-            ui.add_space(18.0);
-            ui.label(RichText::new("History").font(bold(19.0)).color(p.fg));
-            ui.add_space(6.0);
-            self.track_rows(ui, &hist, false, false);
+        match self.my_playlists.clone() {
+            Some(l) if !l.is_empty() => self.track_rows(ui, &l, false, false),
+            _ => {
+                let m = if self.x.lib_msg.is_empty() { "Nothing here yet.".to_string() } else { self.x.lib_msg.clone() };
+                ui.label(RichText::new(m).color(p.dim));
+            }
         }
     }
 
@@ -1926,82 +2227,71 @@ impl App {
         let list: Vec<Item> = top.iter().take(10).map(|(n, it)| Item { dur: format!("{n}×"), ..it.clone() }).collect();
         self.track_rows(ui, &list, true, false);
     }
+}
 
-    fn page_settings(&mut self, ui: &mut Ui) {
+impl App {
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.x.dialog.take() else { return };
         let p = self.pal;
-        self.heading(ui, "Settings", "");
-        let section = |ui: &mut Ui, t: &str| {
-            ui.add_space(14.0);
-            ui.label(RichText::new(t).font(bold(17.0)).color(p.fg));
-            ui.add_space(6.0);
-        };
-        section(ui, "Theme");
-        let w = ui.available_width();
-        let cols = ((w + 12.0) / 150.0).floor().max(1.0) as usize;
-        for row in THEMES.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                for t in row {
-                    let tp = Pal::of(t.name);
-                    let (r, resp) = ui.allocate_exact_size(vec2(138.0, 64.0), Sense::click());
-                    ui.painter().rect_filled(r, 12.0, tp.bg);
-                    let on = self.pal.name == t.name;
-                    ui.painter().rect_stroke(r, 12.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { p.accent } else { p.line }), StrokeKind::Inside);
-                    ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(30.0, 44.0)), 6.0, tp.side);
-                    ui.painter().circle_filled(r.min + vec2(56.0, 22.0), 7.0, tp.accent);
-                    ui.painter().text(r.min + vec2(48.0, 44.0), Align2::LEFT_CENTER, t.name, bold(12.0), tp.fg);
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        self.set_theme(t.name);
+        let mut result: Option<bool> = None;
+        egui::Modal::new(egui::Id::new("dialog")).frame(egui::Frame::new().fill(p.card).corner_radius(18.0).stroke(Stroke::new(1.0, p.line)).inner_margin(24))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(&d.title).font(bold(18.0)).color(p.fg));
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(&d.message).color(p.dim)).wrap());
+                if let Some(e) = &mut d.entry {
+                    ui.add_space(12.0);
+                    let r = ui.add(egui::TextEdit::singleline(e).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(12, 9)));
+                    if d.focus {
+                        d.focus = false;
+                        r.request_focus();
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        result = Some(true);
                     }
                 }
+                ui.add_space(18.0);
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let okr = self.pill(ui, &d.ok, true);
+                    if okr.clicked() {
+                        result = Some(true);
+                    }
+                    if self.pill(ui, "Cancel", false).clicked() {
+                        result = Some(false);
+                    }
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    result = Some(false);
+                }
             });
-            ui.add_space(10.0);
-        }
-        section(ui, "Playback");
-        for (k, label) in [("autoplay", "Autoplay similar songs when the queue ends"), ("visualizer", "Visualiser on Now Playing")] {
-            let mut v = self.s.get(k).as_bool().unwrap_or(true);
-            if ui.checkbox(&mut v, RichText::new(label).color(p.fg)).changed() {
-                self.s.set(k, json!(v));
-                self.s.save();
-                self.send(Cmd::Af(mpv::af_chain(&self.s, self.viz_on)));
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Open on").color(p.fg));
-            for (k, l) in [("home", "Home"), ("now", "Now Playing")] {
-                if self.pill(ui, l, self.s.str("start_page") == k).clicked() {
-                    self.s.set("start_page", json!(k));
-                    self.s.save();
+        let _ = d.danger;
+        match result {
+            Some(true) => {
+                let v = d.entry.clone().unwrap_or_default();
+                if let Some(cb) = d.on_ok.take() {
+                    cb(self, v);
                 }
             }
-        });
-        section(ui, "Account");
-        ui.label(RichText::new(if self.authed { "Connected to YouTube Music." } else { "Not connected. Sign in with the Audex app for now: this preview uses the same account." }).color(p.dim));
-        section(ui, "App");
-        ui.label(RichText::new(format!("Audex {} (Rust preview)", core::version_name(core::build_number()))).color(p.dim));
-        ui.horizontal(|ui| {
-            if self.pill(ui, "Open data folder", false).clicked() {
-                open_path(&core::DATA_DIR);
-            }
-            if self.pill(ui, "GitHub", false).clicked() {
-                open_path(std::path::Path::new(core::GITHUB_URL));
-            }
-        });
+            Some(false) => {}
+            None => self.x.dialog = Some(d),
+        }
     }
 }
 
-fn open_path(p: &std::path::Path) {
+pub(crate) fn open_path(p: &std::path::Path) {
     let prog = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let _ = core::command(prog).arg(p).spawn();
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        while let Ok(j) = self.jobs.try_recv() {
-            j(self);
-        }
-        self.handle_events();
+impl App {
+    fn frame(&mut self, ctx: &egui::Context) {
+        self.tick();
         self.img.pump(ctx);
+        self.focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.on_close_requested(ctx);
+        }
         let p = self.pal;
         // keys
         let typing = ctx.wants_keyboard_input();
@@ -2027,6 +2317,36 @@ impl eframe::App for App {
             if back {
                 if let Some(b) = self.back.pop() {
                     self.page = b;
+                }
+            }
+            let (up, down, ovl, f11, lb, rb, dl) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::ArrowUp),
+                                                    i.modifiers.command && i.key_pressed(egui::Key::ArrowDown),
+                                                    i.modifiers.command && i.key_pressed(egui::Key::M),
+                                                    i.key_pressed(egui::Key::F11),
+                                                    i.key_pressed(egui::Key::OpenBracket),
+                                                    i.key_pressed(egui::Key::CloseBracket),
+                                                    i.modifiers.command && i.key_pressed(egui::Key::D)));
+            if up {
+                self.vol_step(5.0);
+            }
+            if down {
+                self.vol_step(-5.0);
+            }
+            if ovl {
+                self.toggle_overlay();
+            }
+            if f11 {
+                self.toggle_chill();
+            }
+            if lb {
+                self.lyr_nudge(-0.5);
+            }
+            if rb {
+                self.lyr_nudge(0.5);
+            }
+            if dl {
+                if let Some(t) = self.current().cloned() {
+                    self.download(&[t]);
                 }
             }
         }
@@ -2114,6 +2434,7 @@ impl eframe::App for App {
                 });
             });
         });
+        self.show_dialog(ctx);
         // toast
         if let Some((text, until)) = self.toast.clone() {
             if core::now() > until {
@@ -2133,12 +2454,6 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.flush_play();
-        self.save();
-        self.send(Cmd::Quit);
-        std::thread::sleep(std::time::Duration::from_millis(150));
-    }
 }
 
 /// Segoe UI on Windows (like the Python build); the icon font for both weights; a filled set for the play button.

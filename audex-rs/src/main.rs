@@ -7,6 +7,8 @@ mod images;
 mod lyrics;
 mod mpv;
 mod resolve;
+mod signin;
+mod spotify;
 mod theme;
 mod ytm;
 
@@ -50,6 +52,11 @@ fn selftest() -> i32 {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--signin") {
+        let _ = std::fs::create_dir_all(&*core::DATA_DIR);
+        std::process::exit(signin::main(&args[i + 1..]));
+    }
     if std::env::args().any(|a| a == "--selftest") {
         let _ = std::fs::create_dir_all(&*core::DATA_DIR);
         std::process::exit(selftest());
@@ -69,7 +76,7 @@ fn main() {
         vp = vp.with_icon(i);
     }
     let opts = eframe::NativeOptions { viewport: vp, vsync: true, ..Default::default() };
-    if let Err(e) = eframe::run_native("Audex", opts, Box::new(move |cc| Ok(Box::new(app::App::new(cc, listener))))) {
+    if let Err(e) = eframe::run_native("Audex", opts, Box::new(move |cc| Ok(Box::new(app::Shell::new(cc, listener))))) {
         core::log(format!("window failed: {e}"));
     }
 }

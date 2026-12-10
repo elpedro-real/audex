@@ -389,6 +389,12 @@ impl Yt {
         Some(Yt { auth: Some(Auth { cookie, sapisid, authuser }), visitor: Mutex::new(None), replay: None })
     }
 
+    /// Signed in with a cookie string (from the sign-in window or a pasted login).
+    pub fn with_login(cookie: &str, authuser: &str) -> Option<Yt> {
+        let sapisid = cookie_value(cookie, "__Secure-3PAPISID").or_else(|| cookie_value(cookie, "SAPISID"))?;
+        Some(Yt { auth: Some(Auth { cookie: cookie.into(), sapisid, authuser: authuser.into() }), visitor: Mutex::new(None), replay: None })
+    }
+
     pub fn is_signed_in(&self) -> bool {
         self.auth.is_some()
     }
