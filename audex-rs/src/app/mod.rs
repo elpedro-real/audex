@@ -1547,7 +1547,19 @@ impl App {
             let w = (x1 - x0).clamp(120.0, 460.0);
             Rect::from_min_size(pos2(x0 + ((x1 - x0 - 460.0) / 2.0).max(0.0), full.center().y - 21.0), vec2(w, 42.0))
         } else {
-            Rect::from_center_size(full.center(), vec2((full.width() * 0.42).clamp(260.0, 620.0), 42.0))
+            // centred, but never under the pills on the right (Together, Update, …: where they started last frame)
+            let w = (full.width() * 0.42).clamp(260.0, 620.0);
+            let cx = full.center().x;
+            let x1 = if self.x.tb_right_x > 0.0 { self.x.tb_right_x - 14.0 } else { f32::INFINITY };
+            let fit = 2.0 * (x1 - cx);
+            if fit >= w {
+                Rect::from_center_size(full.center(), vec2(w, 42.0))
+            } else if fit >= 260.0 {
+                Rect::from_center_size(full.center(), vec2(fit, 42.0))
+            } else {
+                let x0 = (x1 - w).max(left_end + 14.0);
+                Rect::from_min_max(pos2(x0, full.center().y - 21.0), pos2(x1.max(x0 + 120.0), full.center().y + 21.0))
+            }
         };
         let sw = sr.width();
         ui.painter().rect_filled(sr, 14.0, p.side);
@@ -1598,6 +1610,13 @@ impl App {
         let tg = self.together_label();
         let r = self.top_pill(&mut child, ph::USERS_THREE, &tg, true, if self.together_on() { p.accent } else { p.dim });
         egui::Popup::menu(&r).show(|ui| self.together_menu(ui));
+        // a new version downloaded: one click restarts into it
+        if self.x.update_ready.is_some() {
+            child.add_space(8.0);
+            if self.update_pill(&mut child, wide).clicked() {
+                self.apply_update();
+            }
+        }
         self.x.tb_right_x = child.min_rect().left();
     }
 
@@ -1645,6 +1664,20 @@ impl App {
         if let Some(pg) = go {
             self.go(pg);
         }
+    }
+
+    /// The accent pill in the top bar while an update waits to be installed.
+    fn update_pill(&self, ui: &mut Ui, wide: bool) -> Response {
+        let p = self.pal;
+        let label = if wide { "Restart to update" } else { "Update" };
+        let g = one_line(ui, label, bold(13.0), p.on_accent, 200.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 48.0, 36.0), Sense::click());
+        let t = ui.ctx().animate_bool(resp.id, resp.hovered());
+        ui.painter().rect_filled(r, 12.0, mix(p.accent, p.fg, 0.12 * t));
+        ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, ph::ARROW_CIRCLE_UP, icon_font(16.0, true), p.on_accent);
+        ui.painter().galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, p.on_accent);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("A new version of Audex is downloaded. Click to restart into it (it also installs when you quit).")
     }
 
     fn top_pill(&self, ui: &mut Ui, glyph: &str, label: &str, show_label: bool, icon_col: Color32) -> Response {

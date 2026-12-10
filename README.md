@@ -94,6 +94,8 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 <summary><b>What's new</b> (newest first)</summary>
 
 ### 10 December 2026
+- **Update button**: when a new version has downloaded, a **Restart to update** button appears at the top of Audex. One click and Audex restarts into the new version. If you don't click it, the update still installs when you quit.
+- **Clean taskbar player corners**: on Windows 11 the taskbar player and the overlay now get Windows' own smooth rounded corners with a thin matching border, so there's no black around them any more.
 - **Fixed: overlay broke when resized small**: dragging the overlay's edge could make it smaller than its contents, which then overlapped and got cut off, with the app behind showing through. It now stops at its smallest size that fits everything, and while you resize it never shows what's behind it.
 - **Uses less memory**: covers are kept at the size they're shown instead of full size, and only the ones you've seen recently stay in memory. While Audex sits in the tray or is minimized, it hands unused memory back to Windows, so it takes much less there.
 - **Fixed: opening Audex from the tray froze it**: clicking the tray icon (or starting Audex again) while it was hidden could leave a blank white window. Quitting from the tray could hang the same way. Both open and close straight away now.

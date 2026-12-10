@@ -331,8 +331,14 @@ impl App {
             let full = ctx.screen_rect();
             #[allow(non_snake_case)]
             let Z = |v: f32| (v * z).round().max(1.0);
-            win::round_corners(self.x.ov.hwnd, (Z(20.0) * ctx.pixels_per_point()).round() as i32);
-            ui.painter().rect(full.shrink(0.5), Z(20.0), p.card, Stroke::new(1.0_f32, mix(p.card, p.fg, 0.14)), StrokeKind::Inside);
+            let line = mix(p.card, p.fg, 0.14);
+            if win::round_corners(self.x.ov.hwnd, (Z(20.0) * ctx.pixels_per_point()).round() as i32, rgb(line)) {
+                ui.painter().rect_filled(full, 0.0, p.card); // Windows rounds the corners and draws the border
+            } else if cfg!(windows) {
+                ui.painter().rect_filled(full, 0.0, p.card); // clipped to its rounded shape: fill it to the edge
+            } else {
+                ui.painter().rect(full.shrink(0.5), Z(20.0), p.card, Stroke::new(1.0_f32, line), StrokeKind::Inside);
+            }
             // background: drag to move, edges to resize, wheel for volume, right-click for options
             let bg = ui.interact(full, Id::new("ov-bg"), Sense::click_and_drag());
             let edge = ctx.input(|i| i.pointer.hover_pos()).and_then(|q| edge_of(full, q, 8.0));
@@ -611,8 +617,9 @@ impl App {
             let full = ctx.screen_rect();
             let h = full.height();
             let rad = (h * 0.24).max(6.0);
-            win::round_corners(self.x.tb.hwnd, (rad * ctx.pixels_per_point()).round() as i32);
-            ui.painter().rect(full.shrink(0.5), rad, bgc, Stroke::new(1.0_f32, line), StrokeKind::Inside);
+            // Windows rounds the corners (and draws the border) or clips the window to its shape: fill to the edge
+            win::round_corners(self.x.tb.hwnd, (rad * ctx.pixels_per_point()).round() as i32, rgb(line));
+            ui.painter().rect_filled(full, 0.0, bgc);
             let pad = h * 0.16;
             let cs = h - 2.0 * pad;
             let cr = Rect::from_min_size(full.min + vec2(pad, pad), vec2(cs, cs));
@@ -710,4 +717,9 @@ fn edge_of(r: Rect, q: egui::Pos2, m: f32) -> Option<(egui::ResizeDirection, egu
         (_, _, _, true) => (D::South, C::ResizeVertical),
         _ => return None,
     })
+}
+
+/// 0xRRGGBB of a colour (for Windows' own window border).
+fn rgb(c: Color32) -> u32 {
+    ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32
 }

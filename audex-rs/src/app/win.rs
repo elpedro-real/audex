@@ -517,25 +517,46 @@ mod imp {
         (lo <= hi).then_some((lo, hi, widgets_right))
     }
 
-    /// Clip a window to a rounded rectangle (its corners would show black otherwise).
-    pub fn round_corners(hwnd: isize, radius: i32) {
+    /// Round a borderless window's corners. On Windows 11 Windows draws them itself (smooth, with a thin border in
+    /// `border` = 0xRRGGBB) and this returns true: paint the window as a plain rectangle. Older Windows gets the window
+    /// clipped to a rounded shape (returns false).
+    pub fn round_corners(hwnd: isize, radius: i32, border: u32) -> bool {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
         use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-        static DONE: Lazy<Mutex<std::collections::HashMap<isize, (i32, i32, i32)>>> = Lazy::new(Default::default);
+        // hwnd → (native rounding works, last size / radius / border applied)
+        static DONE: Lazy<Mutex<std::collections::HashMap<isize, (bool, (i32, i32, i32, u32))>>> = Lazy::new(Default::default);
         if hwnd == 0 {
-            return;
+            return false;
         }
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
-            if GetClientRect(hwnd as HWND, &mut rc) == 0 {
-                return;
+            if GetClientRect(hwnd as HWND, &mut rc) == 0 || rc.right <= 0 {
+                return DONE.lock().get(&hwnd).is_some_and(|d| d.0);
             }
-            let key = (rc.right, rc.bottom, radius);
-            if DONE.lock().get(&hwnd) == Some(&key) || rc.right <= 0 {
-                return;
+            let key = (rc.right, rc.bottom, radius, border);
+            let prev = DONE.lock().get(&hwnd).copied();
+            if let Some((native, k)) = prev {
+                if native && k.3 == border {
+                    return true;
+                }
+                if k == key {
+                    return native;
+                }
             }
-            DONE.lock().insert(hwnd, key);
-            let rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
-            SetWindowRgn(hwnd as HWND, rgn, 1); // the window owns the region from here on
+            const CORNER_PREFERENCE: u32 = 33;
+            const BORDER_COLOR: u32 = 34;
+            let round: u32 = 2; // DWMWCP_ROUND
+            let native = DwmSetWindowAttribute(hwnd as HWND, CORNER_PREFERENCE, &round as *const u32 as _, 4) == 0;
+            if native {
+                // COLORREF is 0x00BBGGRR
+                let cref = ((border & 0xff) << 16) | (border & 0xff00) | ((border >> 16) & 0xff);
+                DwmSetWindowAttribute(hwnd as HWND, BORDER_COLOR, &cref as *const u32 as _, 4);
+            } else {
+                let rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
+                SetWindowRgn(hwnd as HWND, rgn, 1); // the window owns the region from here on
+            }
+            DONE.lock().insert(hwnd, (native, key));
+            native
         }
     }
 
@@ -604,7 +625,9 @@ mod imp {
     pub fn taskbar_buttons() -> Option<(i32, i32, i32)> {
         None
     }
-    pub fn round_corners(_h: isize, _r: i32) {}
+    pub fn round_corners(_h: isize, _r: i32, _b: u32) -> bool {
+        false
+    }
     pub fn fullscreen_app_in_front() -> bool {
         false
     }

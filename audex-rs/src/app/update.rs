@@ -120,7 +120,7 @@ impl App {
                 Ok(p) => {
                     a.x.update_ready = Some(p);
                     log(format!("update {n} downloaded"));
-                    a.toast(&format!("Audex {} is ready  ·  restart from Settings → App, or it installs when you quit", core::version_name(n)), 15.0);
+                    a.toast(&format!("Audex {} is ready  ·  click Update at the top to restart into it, or it installs when you quit", core::version_name(n)), 15.0);
                 }
                 Err(m) => {
                     log(format!("update download failed: {m}"));
