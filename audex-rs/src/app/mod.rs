@@ -4,6 +4,7 @@ pub mod win;
 mod account;
 mod chill;
 mod crossfade;
+mod downloads;
 mod overlay;
 mod settings;
 mod stubs;
@@ -221,6 +222,9 @@ pub(crate) struct Extra {
     pub ov: overlay::Ov,
     pub chill: chill::Chill,
     pub cf: crossfade::Cf,
+    pub dl: Option<downloads::Downloader>,
+    pub dl_cur: String,
+    pub toast_open: Option<std::path::PathBuf>,
     pub tb: overlay::Tb,
     pub ppp: f32,
     pub screen: egui::Vec2,
@@ -457,6 +461,7 @@ impl App {
 
     fn toast(&mut self, text: &str, secs: f64) {
         self.toast = Some((text.to_string(), core::now() + secs));
+        self.x.toast_open = None;
         self.ctx.request_repaint();
     }
 
@@ -541,7 +546,6 @@ impl App {
     }
 
     fn lyr_nudge(&mut self, _d: f64) {}
-    fn download(&mut self, _items: &[Item]) {}
 
     /// Playback position for lyrics (with this song's offset, once offsets land).
     fn lyr_pos(&self) -> f64 {
@@ -2505,7 +2509,13 @@ impl App {
                 egui::Area::new(egui::Id::new("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -120.0)).order(egui::Order::Foreground).show(ctx, |ui| {
                     egui::Frame::new().fill(p.card2).corner_radius(14.0).stroke(Stroke::new(1.0, p.line)).inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
                         ui.set_max_width(520.0);
-                        ui.add(egui::Label::new(RichText::new(text).color(p.fg)).wrap());
+                        let r = ui.add(egui::Label::new(RichText::new(text).color(p.fg)).wrap().sense(Sense::click()));
+                        if let Some(path) = self.x.toast_open.clone() {
+                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                downloads::open_in_folder(&path);
+                                self.toast = None;
+                            }
+                        }
                     });
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));

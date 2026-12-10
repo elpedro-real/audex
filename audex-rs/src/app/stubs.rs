@@ -10,7 +10,6 @@ impl App {
     pub(super) fn import_my_spotify(&mut self) {}
     pub(super) fn import_spotify_prompt(&mut self) {}
     pub(super) fn import_spotify(&mut self, _link: &str) {}
-    pub(super) fn download_collection(&mut self, _it: &crate::ytm::Item) {}
     pub(super) fn sync_spotify(&mut self, _manual: bool) {}
     pub(super) fn spotify_links_ui(&mut self, _ui: &mut Ui) {}
     pub(super) fn together_label(&self) -> String { "Together".into() }
