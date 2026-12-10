@@ -46,7 +46,7 @@ impl App {
                     let (r, resp) = ui.allocate_exact_size(vec2(tw, 64.0), Sense::click());
                     ui.painter().rect_filled(r, 12.0, tp.bg);
                     let on = self.pal.name == t.name;
-                    ui.painter().rect_stroke(r, 12.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { p.accent } else { p.line }), StrokeKind::Inside);
+                    ui.painter().rect_stroke(r, 12.0, Stroke::new(if on { 2.0_f32 } else { 1.0 }, if on { p.accent } else { p.line }), StrokeKind::Inside);
                     ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(30.0, 44.0)), 6.0, tp.side);
                     ui.painter().circle_filled(r.min + vec2(56.0, 22.0), 7.0, tp.accent);
                     ui.painter().circle_filled(r.min + vec2(74.0, 22.0), 7.0, tp.accent2);

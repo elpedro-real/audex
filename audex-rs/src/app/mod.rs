@@ -2,6 +2,7 @@
 
 pub mod win;
 mod account;
+mod chill;
 mod overlay;
 mod settings;
 mod stubs;
@@ -217,6 +218,7 @@ pub(crate) struct Extra {
     pub link_text: String,
     pub dialog: Option<Dialog>,
     pub ov: overlay::Ov,
+    pub chill: chill::Chill,
     pub tb: overlay::Tb,
     pub ppp: f32,
     pub screen: egui::Vec2,
@@ -421,6 +423,10 @@ impl App {
                 app.go(*p);
             }
         }
+        if let Ok(v) = std::env::var("AUDEX_CHILL") {
+            app.s.set("chill_view", json!(if v == "lyrics" { "lyrics" } else { "cover" }));
+            app.toggle_chill();
+        }
         app.check_sign_in();
         app.x.ov.on = app.s.bool("overlay_on");
         app.x.tb.on = app.s.bool("taskbar_on");
@@ -539,8 +545,6 @@ impl App {
         self.pos
     }
 
-    // placeholder until Chill mode lands
-    fn toggle_chill(&mut self) {}
 
     fn vol_step(&mut self, d: f64) {
         let v = (self.s.f64("volume") + d).clamp(0.0, 100.0);
@@ -2338,6 +2342,12 @@ impl App {
         self.focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if ctx.input(|i| i.viewport().close_requested()) {
             self.on_close_requested(ctx);
+        }
+        if self.chill {
+            self.chill_ui(ctx);
+            self.show_dialog(ctx);
+            self.overlay_windows(ctx);
+            return;
         }
         let p = self.pal;
         // keys

@@ -7,14 +7,14 @@ use std::collections::HashMap;
 
 enum Slot {
     Loading,
-    Ready(TextureHandle, egui::Color32),
+    Ready(TextureHandle, egui::Color32, Option<TextureHandle>),
     Failed,
 }
 
 pub struct Images {
     map: HashMap<String, Slot>,
     req: Sender<String>,
-    done: Receiver<(String, Option<(ColorImage, egui::Color32)>)>,
+    done: Receiver<(String, Option<(ColorImage, egui::Color32, ColorImage)>)>,
     used: Vec<String>,
 }
 
@@ -55,7 +55,7 @@ fn average(img: &image::RgbaImage) -> egui::Color32 {
     egui::Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8)
 }
 
-fn fetch(url: &str) -> Option<(ColorImage, egui::Color32)> {
+fn fetch(url: &str) -> Option<(ColorImage, egui::Color32, ColorImage)> {
     let bytes = core::http().get(url).send().ok()?.error_for_status().ok()?.bytes().ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
     // video thumbnails are 16:9 with black bars: keep the middle square
@@ -69,7 +69,9 @@ fn fetch(url: &str) -> Option<(ColorImage, egui::Color32)> {
     let rgba = img.to_rgba8();
     let col = average(&rgba);
     let size = [rgba.width() as usize, rgba.height() as usize];
-    Some((ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), col))
+    // a 12×12 copy: stretched over a whole screen it is a soft, blurred colour field (Chill mode's backdrop)
+    let tiny = img.resize_exact(12, 12, image::imageops::FilterType::Triangle).to_rgba8();
+    Some((ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), col, ColorImage::from_rgba_unmultiplied([12, 12], tiny.as_raw())))
 }
 
 impl Images {
@@ -95,7 +97,11 @@ impl Images {
     pub fn pump(&mut self, ctx: &egui::Context) {
         while let Ok((url, r)) = self.done.try_recv() {
             let slot = match r {
-                Some((img, col)) => Slot::Ready(ctx.load_texture(&url, img, TextureOptions::LINEAR), col),
+                Some((img, col, tiny)) => {
+                    let t = ctx.load_texture(&url, img, TextureOptions::LINEAR);
+                    let tt = ctx.load_texture(format!("{url}#tiny"), tiny, TextureOptions::LINEAR);
+                    Slot::Ready(t, col, Some(tt))
+                }
                 None => Slot::Failed,
             };
             self.map.insert(url.clone(), slot);
@@ -110,13 +116,22 @@ impl Images {
 
     pub fn get(&mut self, url: &str) -> Option<(egui::TextureId, egui::Color32)> {
         match self.map.get(url) {
-            Some(Slot::Ready(t, c)) => Some((t.id(), *c)),
+            Some(Slot::Ready(t, c, _)) => Some((t.id(), *c)),
             Some(_) => None,
             None => {
                 self.map.insert(url.to_string(), Slot::Loading);
                 let _ = self.req.send(url.to_string());
                 None
             }
+        }
+    }
+
+    /// The blurred backdrop version (12×12) of a cover already asked for with `get`.
+    pub fn tiny(&mut self, url: &str) -> Option<egui::TextureId> {
+        self.get(url)?;
+        match self.map.get(url) {
+            Some(Slot::Ready(_, _, Some(t))) => Some(t.id()),
+            _ => None,
         }
     }
 

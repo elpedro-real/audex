@@ -166,6 +166,16 @@ pub fn current_line(l: &Lyrics, pos: f64) -> Option<usize> {
     cur
 }
 
+/// 0..1: how far through line i's words the singer is (lines only carry start times, so estimate).
+pub fn line_progress(lines: &[(Option<f64>, String)], i: usize, pos: f64) -> f32 {
+    let Some(Some(st)) = lines.get(i).map(|l| l.0) else { return 0.0 };
+    let nxt = lines[i + 1..].iter().find_map(|l| l.0);
+    let n = lines[i].1.trim().chars().count().max(1) as f64;
+    let gap = nxt.map_or(n * 0.12 + 1.0, |t| t - st);
+    let sing = if gap <= n * 0.2 + 1.6 { gap * 0.86 } else { n * 0.11 + 0.8 }; // long gap = instrumental after the line
+    ((pos - st) / sing.max(0.5)).clamp(0.0, 1.0) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

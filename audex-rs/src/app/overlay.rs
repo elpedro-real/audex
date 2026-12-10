@@ -51,7 +51,7 @@ pub(crate) struct Tb {
     shown: bool,
     geo: Option<(i32, i32, i32, i32)>,
     light: bool,
-    last: f64,
+    pub(super) last: f64,
     hover: Option<usize>,
     scroll: f32,
 }
@@ -81,7 +81,7 @@ impl App {
     }
 
     /// Show / hide / place the overlay window to match `x.ov`.
-    fn ov_apply(&mut self) {
+    pub(super) fn ov_apply(&mut self) {
         let on = self.x.ov.on;
         let (w, h, pos) = self.ov_geometry();
         self.x.ov.size = vec2(w, h);
@@ -103,6 +103,15 @@ impl App {
         }
         self.x.ov.applied = true;
         self.ctx.request_repaint_of(ov_id());
+    }
+
+    /// Hide the overlay window for now (Chill mode), keeping it switched on.
+    pub(super) fn ov_hide(&mut self) {
+        if cfg!(windows) {
+            win::place(self.x.ov.hwnd, None, Some(false));
+        } else {
+            self.ctx.send_viewport_cmd_to(ov_id(), ViewportCommand::Visible(false));
+        }
     }
 
     pub(super) fn toggle_overlay(&mut self) {
@@ -146,7 +155,7 @@ impl App {
 
     /// The spectrum is measured only while something shows it (Now Playing or the overlay).
     pub(super) fn update_viz(&mut self) {
-        let want = (self.page == Page::Now || self.x.ov.on) && self.s.get("visualizer").as_bool().unwrap_or(true);
+        let want = (self.page == Page::Now || self.x.ov.on || self.chill) && self.s.get("visualizer").as_bool().unwrap_or(true);
         if want != self.viz_on {
             self.viz_on = want;
             self.send(Cmd::Viz(want));
@@ -239,7 +248,7 @@ impl App {
     fn overlay_ui(&mut self, ctx: &Context) {
         self.tick();
         self.img.pump(ctx);
-        if !self.x.ov.on {
+        if !self.x.ov.on || self.chill {
             return;
         }
         let p = self.pal;
