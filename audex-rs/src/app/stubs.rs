@@ -16,5 +16,4 @@ impl App {
     pub(super) fn lt_follower(&self) -> bool { false }
     pub(super) fn together_on(&self) -> bool { false }
     pub(super) fn together_menu(&mut self) {}
-    pub(super) fn rpc_setup(&mut self) {}
 }

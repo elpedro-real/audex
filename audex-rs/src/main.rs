@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
 mod core;
+mod discord;
 mod images;
 mod lyrics;
 mod mpv;
