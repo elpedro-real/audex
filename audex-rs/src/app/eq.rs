@@ -97,16 +97,16 @@ impl App {
             let y = y_of(db as f64);
             let col = if db == 0 { mix(p.card, p.fg, 0.16) } else { grid };
             if db == 0 {
-                pt.line_segment([pos2(bx.left(), y), pos2(bx.right(), y)], Stroke::new(1.0, col));
+                pt.line_segment([pos2(bx.left(), y), pos2(bx.right(), y)], Stroke::new(1.0_f32, col));
             } else {
-                pt.extend(Shape::dashed_line(&[pos2(bx.left(), y), pos2(bx.right(), y)], Stroke::new(1.0, col), 2.0, 4.0));
+                pt.extend(Shape::dashed_line(&[pos2(bx.left(), y), pos2(bx.right(), y)], Stroke::new(1.0_f32, col), 2.0, 4.0));
             }
             let t = if db == 0 { "0".to_string() } else { format!("{db:+}") };
             pt.text(pos2(bx.left() - 8.0, y), Align2::RIGHT_CENTER, t, small.clone(), lab);
         }
         for f in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
             let x = x_of(f);
-            pt.extend(Shape::dashed_line(&[pos2(x, bx.top()), pos2(x, bx.bottom())], Stroke::new(1.0, grid), 2.0, 4.0));
+            pt.extend(Shape::dashed_line(&[pos2(x, bx.top()), pos2(x, bx.bottom())], Stroke::new(1.0_f32, grid), 2.0, 4.0));
         }
         // live spectrum bars
         let bw = bx.width() / 10.0 * 0.36;
@@ -141,13 +141,13 @@ impl App {
             }
         }
         pt.add(Shape::mesh(mesh));
-        pt.add(Shape::line(pts.clone(), Stroke::new(9.0, mix(p.card, a1, 0.25))));
-        pt.add(Shape::line(pts.clone(), Stroke::new(4.5, mix(p.card, a1, 0.5))));
+        pt.add(Shape::line(pts.clone(), Stroke::new(9.0_f32, mix(p.card, a1, 0.25))));
+        pt.add(Shape::line(pts.clone(), Stroke::new(4.5_f32, mix(p.card, a1, 0.5))));
         let seg = (pts.len() / 40).max(1);
         let mut i = 0;
         while i + 1 < pts.len() {
             let j = (i + seg).min(pts.len() - 1);
-            pt.line_segment([pts[i], pts[j]], Stroke::new(2.2, mix(a1, a2, i as f32 / pts.len() as f32)));
+            pt.line_segment([pts[i], pts[j]], Stroke::new(2.2_f32, mix(a1, a2, i as f32 / pts.len() as f32)));
             i = j;
         }
         // nodes: drag, double-click resets, wheel nudges
@@ -199,7 +199,7 @@ impl App {
             let col = mix(a1, a2, i as f32 / 9.0);
             let big = 7.0 * if Some(i) == hot || Some(i) == drag { 1.35 } else { 1.0 };
             pt.circle_filled(q, big * 1.9, mix(p.card, col, 0.14));
-            pt.circle(q, big, col, Stroke::new(2.0, p.card));
+            pt.circle(q, big, col, Stroke::new(2.0_f32, p.card));
             if g.abs() >= 0.05 || Some(i) == hot || Some(i) == drag {
                 pt.text(q - vec2(0.0, big + 10.0), Align2::CENTER_CENTER, format!("{g:+.1}"), FontId::proportional(11.0), p.fg);
             }

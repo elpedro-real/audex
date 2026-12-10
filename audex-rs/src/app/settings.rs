@@ -71,7 +71,7 @@ impl App {
 
         // ---- account
         ui.add_space(8.0);
-        egui::Frame::new().fill(p.card).corner_radius(18.0).stroke(Stroke::new(1.0, p.line)).inner_margin(22).show(ui, |ui| {
+        egui::Frame::new().fill(p.card).corner_radius(18.0).stroke(Stroke::new(1.0_f32, p.line)).inner_margin(22).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (b, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());

@@ -735,8 +735,26 @@ impl Yt {
                         .and_then(Value::as_str).map(|x| x.trim_start_matches("VL").to_string());
                 }
             } else if let Some(car) = sec.get("musicCarouselShelfRenderer") {
-                let title = find(car, "musicCarouselShelfBasicHeaderRenderer").map(|h| text_of(h.get("title"))).unwrap_or_default();
-                let items = carousel_items(car);
+                let hdr = find(car, "musicCarouselShelfBasicHeaderRenderer");
+                let title = hdr.map(|h| text_of(h.get("title"))).unwrap_or_default();
+                let mut items = carousel_items(car);
+                // albums / singles: the page shows a few, the "more" page has them all
+                let more = hdr.and_then(|h| nav(h, &["moreContentButton", "buttonRenderer", "navigationEndpoint", "browseEndpoint"]));
+                let low = title.to_lowercase();
+                if let Some(m) = more.filter(|_| low.contains("album") || low.contains("single")) {
+                    let (bid, prm) = (s(m.get("browseId")), s(m.get("params")));
+                    if !bid.is_empty() {
+                        if let Ok(rr) = self.post("browse", json!({"browseId": bid, "params": prm}), "") {
+                            let mut two = vec![];
+                            find_all(&rr, "musicTwoRowItemRenderer", &mut two);
+                            let mut all: Vec<Item> = two.into_iter().filter_map(two_row).collect();
+                            dedupe(&mut all);
+                            if all.len() > items.len() {
+                                items = all;
+                            }
+                        }
+                    }
+                }
                 if !items.is_empty() {
                     a.shelves.push(Shelf { title, sub: String::new(), items });
                 }

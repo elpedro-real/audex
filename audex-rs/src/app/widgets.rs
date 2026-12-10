@@ -2,7 +2,7 @@
 
 use super::{body, bold, icon_font, App};
 use crate::theme::mix;
-use egui::{pos2, vec2, Align, Align2, Color32, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align, Align2, Color32, Rect, Response, RichText, Sense, Stroke, Ui};
 
 impl App {
     /// An on/off switch. Returns true when flipped.
@@ -53,7 +53,7 @@ impl App {
     pub(super) fn section(&mut self, ui: &mut Ui, title: &str, icon: &str, sub: &str, add: impl FnOnce(&mut App, &mut Ui)) {
         let p = self.pal;
         ui.add_space(18.0);
-        egui::Frame::new().fill(p.card).corner_radius(18.0).stroke(Stroke::new(1.0, p.line))
+        egui::Frame::new().fill(p.card).corner_radius(18.0).stroke(Stroke::new(1.0_f32, p.line))
             .inner_margin(egui::Margin { left: 22, right: 22, top: 18, bottom: 8 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
