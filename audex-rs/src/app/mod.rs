@@ -5,6 +5,7 @@ mod account;
 mod chill;
 mod crossfade;
 mod downloads;
+mod eq;
 mod update;
 mod overlay;
 mod presence;
@@ -569,11 +570,33 @@ impl App {
         }
     }
 
-    fn lyr_nudge(&mut self, _d: f64) {}
+    /// This song's manual lyrics timing (+ = lines show sooner).
+    fn lyr_offset(&self) -> f64 {
+        self.current().and_then(|t| self.s.get("lyr_offsets").get(&t.id).and_then(Value::as_f64)).unwrap_or(0.0)
+    }
 
-    /// Playback position for lyrics (with this song's offset, once offsets land).
+    fn lyr_nudge(&mut self, d: f64) {
+        let Some(id) = self.current().map(|t| t.id.clone()) else { return };
+        let mut offs = self.s.get("lyr_offsets").as_object().cloned().unwrap_or_default();
+        let v = ((offs.get(&id).and_then(Value::as_f64).unwrap_or(0.0) + d) * 100.0).round() / 100.0;
+        if v.abs() < 0.01 {
+            offs.remove(&id);
+        } else {
+            offs.insert(id, json!(v));
+        }
+        while offs.len() > 300 {
+            let k = offs.keys().next().cloned().unwrap();
+            offs.remove(&k);
+        }
+        self.s.set("lyr_offsets", Value::Object(offs));
+        self.save();
+        let how = if v < 0.0 { "  (later)" } else if v > 0.0 { "  (earlier)" } else { "" };
+        self.toast(&format!("Lyrics timing {v:+.1}s{how}"), 1.5);
+    }
+
+    /// Song position for lyrics, with this song's manual sync offset.
     fn lyr_pos(&self) -> f64 {
-        self.pos
+        self.pos + 0.15 + self.lyr_offset()
     }
 
 
@@ -2133,8 +2156,34 @@ impl App {
             self.heading(ui, "Lyrics", "Play something to see its lyrics.");
             return;
         };
-        ui.label(RichText::new(&t.title).font(bold(22.0)).color(p.fg));
-        ui.label(RichText::new(&t.artist).color(p.dim));
+        let synced = matches!(&self.lyr, Some((_, Some(l))) if l.synced);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&t.title).font(bold(22.0)).color(p.fg));
+                ui.label(RichText::new(&t.artist).color(p.dim));
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let k = self.s.bool("karaoke");
+                if self.pill(ui, "♪ Karaoke", k).on_hover_text("Turns the vocals down").clicked() {
+                    self.s.set("karaoke", json!(!k));
+                    self.eq_dirty = Some(core::now());
+                }
+                if synced {
+                    // "earlier" = show lines sooner (lyrics lag the song); "later" = hold them back
+                    let off = self.lyr_offset();
+                    if self.pill(ui, "Later ›", false).on_hover_text("Lines come too early  ( [ )").clicked() {
+                        self.lyr_nudge(-0.5);
+                    }
+                    let mid = if off != 0.0 { format!("Sync {off:+.1}s") } else { "Sync".into() };
+                    if self.pill(ui, &mid, false).on_hover_text("Back to the original timing").clicked() && off != 0.0 {
+                        self.lyr_nudge(-off);
+                    }
+                    if self.pill(ui, "‹ Earlier", false).on_hover_text("Lines come too late  ( ] )").clicked() {
+                        self.lyr_nudge(0.5);
+                    }
+                }
+            });
+        });
         ui.add_space(14.0);
         if self.lyr_loading.as_deref() == Some(&t.id) {
             self.spinner_text(ui, "Looking for lyrics…");
@@ -2144,7 +2193,8 @@ impl App {
             ui.label(RichText::new("No lyrics found for this song.").color(p.dim));
             return;
         };
-        let pos = self.seek_drag.unwrap_or(self.pos);
+        let off = self.lyr_offset();
+        let pos = self.seek_drag.map(|d| d + 0.15 + off).unwrap_or(self.lyr_pos());
         let cur = lyrics::current_line(&l, pos);
         let mut seek = None;
         for (i, (time, line)) in l.lines.iter().enumerate() {
@@ -2153,13 +2203,23 @@ impl App {
             let text = if line.is_empty() { "♪" } else { line.as_str() };
             let col = if !l.synced { p.fg } else if on { p.fg } else if past { p.faint } else { p.dim };
             let size = if l.synced { if on { 30.0 } else { 26.0 } } else { 18.0 };
-            let r = ui.add(egui::Label::new(RichText::new(text).font(bold(size)).color(col)).wrap().sense(Sense::click()));
+            let r = if on && l.synced {
+                // the current line fills in word by word as it's sung
+                let w = ui.available_width();
+                let g = ui.painter().layout(text.to_string(), bold(size), p.fg, w);
+                let (rect, r) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::click());
+                let prog = lyrics::line_progress(&l.lines, i, pos);
+                chill::word_line(ui.painter(), text, rect.min, bold(size), w, false, false, prog, p.fg, p.dim);
+                r
+            } else {
+                ui.add(egui::Label::new(RichText::new(text).font(bold(size)).color(col)).wrap().sense(Sense::click()))
+            };
             if on && self.lyr_follow {
                 r.scroll_to_me(Some(Align::Center));
             }
             if let Some(tm) = time {
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    seek = Some(*tm);
+                    seek = Some((*tm - off).max(0.0));
                 }
             }
             ui.add_space(if l.synced { 10.0 } else { 4.0 });
@@ -2194,21 +2254,14 @@ impl App {
         });
         ui.label(RichText::new("Shape the sound. Changes apply instantly.").color(p.dim));
         ui.add_space(12.0);
-        let cur = self.s.str("eq_preset");
-        ui.horizontal_wrapped(|ui| {
-            for (name, g, bass, treble) in EQ_PRESETS {
-                if self.pill(ui, name, cur == name).clicked() {
-                    self.s.set("eq_preset", json!(name));
-                    self.s.set("eq_gains", json!(g));
-                    self.s.set("eq_bass", json!(bass));
-                    self.s.set("eq_treble", json!(treble.max(-12.0)));
-                    self.s.set("eq_enabled", json!(true));
-                    changed = true;
-                }
-            }
-        });
-        ui.add_space(18.0);
-        let mut gains: Vec<f64> = self.s.get("eq_gains").as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or(vec![0.0; 10]);
+        if self.eq_presets(ui) {
+            changed = true;
+        }
+        ui.add_space(14.0);
+        self.eq_curve(ui);
+        ui.add_space(14.0);
+        let mut gains = self.eq_gains();
+        let mut by_hand = false;
         egui::Frame::new().fill(p.card).corner_radius(16.0).stroke(Stroke::new(1.0, p.line)).inner_margin(18).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
@@ -2217,16 +2270,19 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_width(44.0);
                         ui.label(RichText::new(format!("{:+.0}", g)).font(FontId::monospace(11.0)).color(p.dim));
-                        if ui.add(egui::Slider::new(g, -12.0..=12.0).vertical().show_value(false).step_by(0.5).trailing_fill(false)).changed() {
-                            changed = true;
+                        if ui.add(egui::Slider::new(g, -15.0..=15.0).vertical().show_value(false).step_by(0.5).trailing_fill(false)).changed() {
+                            by_hand = true;
                         }
                         ui.label(RichText::new(mpv::EQ_LABELS[i]).font(body(11.5)).color(p.faint));
                     });
                 }
             });
         });
-        if changed {
+        if by_hand {
             self.s.set("eq_gains", json!(gains));
+            self.s.set("eq_preset", json!("Custom"));
+            self.s.set("eq_enabled", json!(true));
+            changed = true;
         }
         ui.add_space(16.0);
         egui::Grid::new("eqx").num_columns(2).spacing([24.0, 14.0]).show(ui, |ui| {
@@ -2237,6 +2293,9 @@ impl App {
                 if ui.add(egui::Slider::new(&mut v, lo..=hi).suffix(unit).step_by(0.1)).changed() {
                     self.s.set(k, json!(v));
                     changed = true;
+                    if k == "eq_bass" || k == "eq_treble" {
+                        self.s.set("eq_preset", json!("Custom"));
+                    }
                 }
                 ui.end_row();
             }

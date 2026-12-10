@@ -155,7 +155,7 @@ impl App {
 
     /// The spectrum is measured only while something shows it (Now Playing or the overlay).
     pub(super) fn update_viz(&mut self) {
-        let want = (self.page == Page::Now || self.x.ov.on || self.chill) && self.s.get("visualizer").as_bool().unwrap_or(true);
+        let want = (matches!(self.page, Page::Now | Page::Eq) || self.x.ov.on || self.chill) && self.s.get("visualizer").as_bool().unwrap_or(true);
         if want != self.viz_on {
             self.viz_on = want;
             self.send(Cmd::Viz(want));
