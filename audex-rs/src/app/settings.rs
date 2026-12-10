@@ -65,8 +65,10 @@ impl App {
         // one centred column on wide windows
         let maxw = 920.0;
         let pad = ((ui.available_width() - maxw) / 2.0).max(0.0);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min + vec2(pad, 0.0), vec2(ui.available_width().min(maxw), f32::INFINITY))));
-        let ui = &mut ui;
+        // the column is its own Ui; its size is handed back to the page below so the page scrolls
+        let parent = ui;
+        let mut col = parent.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(parent.cursor().min + vec2(pad, 0.0), vec2(parent.available_width().min(maxw), f32::INFINITY))));
+        let ui = &mut col;
         ui.label(RichText::new("Settings").font(bold(28.0)).color(p.fg));
 
         // ---- account
@@ -381,5 +383,6 @@ impl App {
             ui.label(RichText::new(core::GITHUB_URL.replace("https://", "")).font(body(12.0)).color(p.faint));
             ui.add_space(22.0);
         });
+        parent.allocate_rect(col.min_rect(), Sense::hover());
     }
 }

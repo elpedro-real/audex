@@ -94,6 +94,8 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 <summary><b>What's new</b> (newest first)</summary>
 
 ### 10 December 2026
+- **Fixed: opening Audex from the tray froze it**: clicking the tray icon (or starting Audex again) while it was hidden could leave a blank white window. Quitting from the tray could hang the same way. Both open and close straight away now.
+- **Fixed: Settings wouldn't scroll**: you can scroll all the way down Settings again.
 - **Audex is now all Rust**: Audex.exe is now the Rust version, so it starts almost instantly, uses a fraction of the memory and never freezes while it loads. The old Python version is gone. Your copy updates to it by itself and keeps your settings, library, history and sign-in. The separate *Audex-Rust-preview.exe* download is gone too, since Audex.exe is the same thing now.
 - **Smoother and snappier**: switching pages no longer leaves smeared bits of the last page behind. Closing Audex hides it at once and it's gone in a blink, and mpv now always closes with it instead of hanging around in the background.
 - **Taskbar player fits properly**: it now finds where your taskbar icons and widgets are and sits in the free space beside them, so it no longer covers your apps on a centred Windows 11 taskbar. Its rounded corners no longer show black edges, and neither do the overlay's.

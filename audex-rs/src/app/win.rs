@@ -322,11 +322,13 @@ mod imp {
         0.0
     }
 
+    /// Can be called from any thread, even one holding the app's lock: the window's own thread may be waiting
+    /// on that lock, and a call that waits for it would freeze both. So the work happens on a thread of its own.
     pub fn show_window(hwnd: isize) {
         if hwnd == 0 {
             return;
         }
-        unsafe {
+        std::thread::spawn(move || unsafe {
             let h = hwnd as HWND;
             ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
             // Windows only lets the foreground app take focus: borrow the foreground thread's input for a moment
@@ -341,13 +343,13 @@ mod imp {
             if other != me {
                 windows_sys::Win32::System::Threading::AttachThreadInput(me, other, 0);
             }
-        }
+        });
     }
 
     pub fn hide_window(hwnd: isize) {
         if hwnd != 0 {
             unsafe {
-                ShowWindow(hwnd as HWND, SW_HIDE);
+                ShowWindowAsync(hwnd as HWND, SW_HIDE); // never waits for the window's thread
             }
         }
     }
@@ -391,7 +393,8 @@ mod imp {
             return;
         }
         unsafe {
-            let mut f = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            // async: called from the background tick too, which must never wait for the window's thread
+            let mut f = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
             let (x, y, w, h) = rect.unwrap_or((0, 0, 0, 0));
             if rect.is_none() {
                 f |= SWP_NOMOVE | SWP_NOSIZE;
