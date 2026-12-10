@@ -10,6 +10,7 @@ Audex - a lightweight, good-looking YouTube Music player.
 Run from source: Python 3.9+, mpv, then  pip install -r requirements.txt
 """
 import cmath
+import ctypes
 import io
 import json
 import math
@@ -49,10 +50,20 @@ POLL_SECONDS = 0.5
 INSTANCE_PORT = 47813
 
 FONT = "Segoe UI" if IS_WIN else ("Helvetica Neue" if IS_MAC else "DejaVu Sans")
-HEAD = "Bahnschrift" if IS_WIN else FONT  # futuristic DIN-style font that ships with Windows 10/11
+HEAD = FONT   # headings in the system font too: calmer and more legible than a display face
 
 # ---------------------------------------------------------------- themes
 THEMES = {
+    # the default looks: neutral surfaces and one calm accent
+    "Graphite": dict(bg="#111214", side="#151618", card="#1a1b1e", card2="#222327", hover="#2b2c31", fg="#ececee",
+                     dim="#9b9da4", faint="#5e6068", accent="#4f8cff", accent2="#4683f5", on_accent="#ffffff"),
+    "Slate": dict(bg="#0f141a", side="#121820", card="#161d26", card2="#1d2530", hover="#26303d", fg="#e8edf3",
+                  dim="#94a1b1", faint="#566273", accent="#62a8e8", accent2="#579ddd", on_accent="#06121d"),
+    "Charcoal": dict(bg="#0e0e0f", side="#131314", card="#18181a", card2="#202022", hover="#29292c", fg="#f2f2f2",
+                     dim="#a1a1a6", faint="#5d5d62", accent="#e8e8ea", accent2="#d6d6d9", on_accent="#111111"),
+    "Daylight": dict(bg="#f5f5f7", side="#ececef", card="#ffffff", card2="#f0f0f3", hover="#e4e4e9", fg="#1d1d1f",
+                     dim="#6e6e73", faint="#a1a1a6", accent="#0a66d9", accent2="#095dc6", on_accent="#ffffff",
+                     light=True),
     "Neon": dict(bg="#07080d", side="#0a0c13", card="#0f121b", card2="#171b28", hover="#20263a", fg="#eef1ff",
                  dim="#8a92b2", faint="#4d5472", accent="#00e5ff", accent2="#a855ff", on_accent="#03141b"),
     "Synthwave": dict(bg="#0c0614", side="#100819", card="#160c22", card2="#21132f", hover="#2d1a42",
@@ -114,7 +125,7 @@ THEMES = {
                   dim="#5d6680", faint="#9aa3b8", accent="#3a6bff", accent2="#00b8ff", on_accent="#ffffff",
                   light=True),
 }
-T = dict(THEMES["Neon"])
+T = dict(THEMES["Graphite"])
 
 # ---------------------------------------------------------------- equalizer data
 EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -809,7 +820,7 @@ class MPV:
         base = [mpv, "--idle=yes", "--no-config", "--no-video", "--no-terminal", "--audio-display=no",
                 f"--input-ipc-server={self.path}", "--ytdl=yes", "--ytdl-format=bestaudio/best",
                 "--cache=yes", "--demuxer-max-bytes=6MiB", "--demuxer-max-back-bytes=2MiB",
-                f"--volume={volume}", "--audio-client-name=Audex"] + ([] if name else [f"--log-file={MPV_LOG_FILE}"])
+                f"--volume={volume}", "--audio-client-name=Audex", "--title=Audex"] + ([] if name else [f"--log-file={MPV_LOG_FILE}"])
         ytdlp = find_exe("yt-dlp")
         if ytdlp:
             base.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp}")
@@ -1128,7 +1139,8 @@ def sound_end(url, ua, dur):
 def _menu_icon(label):
     """An icon for a menu entry, picked from its wording."""
     t = label.lower().strip("\u2605\u2022 \uff0b+")
-    for keys, ic in ((("add to playlist", "new playlist", "save as playlist", "playlist"), "addlist"),
+    for keys, ic in ((("hide taskbar",), "close"), (("taskbar", "next to the clock", "left side"), "overlay"),
+                     (("add to playlist", "new playlist", "save as playlist", "playlist"), "addlist"),
                      (("play next", "next"), "next"), (("previous",), "prev"), (("show audex",), "home"),
                      (("quit",), "power"), (("chill",), "chill"),
                      (("shuffle",), "shuffle"), (("start radio", "radio"), "radio"),
@@ -1182,6 +1194,39 @@ def popup_window(root, topmost=True):
     except tk.TclError:
         pass
     return w, key
+
+
+def take_focus(w, target=None):
+    """Give a borderless window the keyboard. Windows doesn't hand focus to a window without a frame on its own
+    (typing went nowhere until it was clicked), so bring it to the front explicitly, then focus the field."""
+    def go(left):
+        try:
+            if not w.winfo_exists():
+                return
+            if IS_WIN:
+                u = ctypes.windll.user32
+                hwnd = u.GetParent(w.winfo_id()) or w.winfo_id()
+                fg = u.GetForegroundWindow()
+                if fg != hwnd:
+                    me = ctypes.windll.kernel32.GetCurrentThreadId()
+                    other = u.GetWindowThreadProcessId(fg, None)
+                    if other and other != me:
+                        u.AttachThreadInput(other, me, True)
+                    u.BringWindowToTop(hwnd)
+                    u.SetForegroundWindow(hwnd)
+                    if other and other != me:
+                        u.AttachThreadInput(other, me, False)
+            w.focus_force()
+            if target is not None:
+                inner = getattr(target, "_entry", None) or target
+                inner.focus_set()
+                if hasattr(inner, "icursor"):
+                    inner.icursor("end")
+        except (tk.TclError, OSError, AttributeError):
+            pass
+        if left:
+            w.after(90, lambda: go(left - 1))
+    go(3)
 
 
 def fade_in(w, k=0):
@@ -1524,10 +1569,9 @@ class Dialog:
         w.lift()
         try:
             w.grab_set()
-            w.focus_force()
-            (self.ent or okb).focus_set()
         except tk.TclError:
             pass
+        take_focus(w, self.ent or okb)
 
     def _ok(self):
         self.result = (self.ent.get() if self.ent else True)
@@ -1748,7 +1792,8 @@ class Resolver:
                 opts["cookiefile"] = ck
             ydl = ydls[ck] = yt_dlp.YoutubeDL(opts)
         try:
-            d = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
+            d = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False,
+                                 ie_key="Youtube")   # skip testing the link against ~1900 other sites (that froze the UI)
             return self._pack(d), None
         except Exception as e:
             log(f"resolve {vid} (built-in{', account' if ck else ''}) failed: {str(e)[-300:]}")
@@ -2023,6 +2068,7 @@ class Room:
         self.on_msg, self.on_state = on_msg, on_state
         self.open = True
         self.sendq = queue.Queue()
+        self.http = requests.Session()   # one kept-open connection: each message goes out without a new handshake
         self.connected = threading.Event()   # nothing is sent before we're listening, or replies would be missed
         threading.Thread(target=self._listen, daemon=True).start()
         threading.Thread(target=self._sender, daemon=True).start()
@@ -2042,10 +2088,23 @@ class Room:
             msg = self.sendq.get()
             if msg is None:
                 return
+            if msg.get("t") == "state":   # several updates queued up: only the newest one matters
+                try:
+                    while True:
+                        nxt = self.sendq.get_nowait()
+                        if nxt is None:
+                            self.sendq.put(None)
+                            break
+                        if nxt.get("t") != "state":
+                            self.sendq.put(nxt)
+                            break
+                        msg = nxt
+                except queue.Empty:
+                    pass
             for attempt in range(3):
                 try:
-                    r = requests.post(f"{RELAY}/{self.topic}", data=json.dumps(msg, separators=(",", ":")).encode(),
-                                      timeout=10, headers={"User-Agent": f"{APP}/{BUILD}"})
+                    r = self.http.post(f"{RELAY}/{self.topic}", data=json.dumps(msg, separators=(",", ":")).encode(),
+                                       timeout=10, headers={"User-Agent": f"{APP}/{BUILD}"})
                     if r.status_code < 400:
                         break
                     log(f"together: relay answered {r.status_code}")
@@ -2078,6 +2137,7 @@ class Room:
                         except ValueError:
                             continue
                         if isinstance(msg, dict) and msg.get("from") != self.me:
+                            msg["_rx"] = time.time()
                             self.on_msg(msg)
             except Exception as e:
                 if not self.open:
@@ -2170,6 +2230,283 @@ def match_on_youtube(yt, st):
         return sc
     best = max(cands, key=score)
     return best if score(best) >= 2 else None
+
+
+# ---------------------------------------------------------------- sign-in windows (Google / Spotify)
+WEB_PROFILE = os.path.join(DATA_DIR, "web-profile")   # the sign-in windows remember you, like a browser does
+SPOTIFY_FILE = os.path.join(DATA_DIR, "spotify.json")
+GOOGLE_SIGNIN = ("https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&hl=en"
+                 "&continue=https%3A%2F%2Fmusic.youtube.com%2F")
+SPOTIFY_SIGNIN = "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
+
+# Spotify's web player sends its access token with every request it makes: note it when it does.
+SPOTIFY_HOOK = r"""
+(function () {
+  if (window.__audexHook) return;
+  window.__audexHook = true;
+  function seen(v) {
+    try {
+      if (v && /^Bearer\s+\S{40,}/.test(v) && window.pywebview && window.pywebview.api)
+        window.pywebview.api.token(v.replace(/^Bearer\s+/, ''));
+    } catch (e) {}
+  }
+  function fromHeaders(h) {
+    try {
+      if (!h) return;
+      if (h instanceof Headers) { seen(h.get('authorization')); return; }
+      if (Array.isArray(h)) { h.forEach(function (p) { if (/^authorization$/i.test(p[0])) seen(p[1]); }); return; }
+      for (var k in h) if (/^authorization$/i.test(k)) seen(h[k]);
+    } catch (e) {}
+  }
+  var f = window.fetch;
+  window.fetch = function (input, init) {
+    try {
+      if (init && init.headers) fromHeaders(init.headers);
+      if (input && input.headers) fromHeaders(input.headers);
+    } catch (e) {}
+    var p = f.apply(this, arguments);
+    try {
+      var url = (input && input.url) || String(input);
+      if (/\/api\/token/.test(url)) p.then(function (r) { return r.clone().json(); })
+        .then(function (j) { if (j && j.accessToken) seen('Bearer ' + j.accessToken); }).catch(function () {});
+    } catch (e) {}
+    return p;
+  };
+  var sh = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+    if (/^authorization$/i.test(k)) seen(v);
+    return sh.apply(this, arguments);
+  };
+})();
+"""
+SPOTIFY_POKE = r"""
+(function () {
+  var paths = ['/collection/tracks', '/search', '/collection/playlists', '/'];
+  var p = paths[(window.__audexPoke = ((window.__audexPoke || 0) + 1)) % paths.length];
+  try { history.pushState({}, '', p); window.dispatchEvent(new PopStateEvent('popstate', {state: {}})); } catch (e) {}
+})();
+"""
+
+
+def signin_main(argv):
+    """Runs in its own Audex process (the browser window needs the main thread): opens Google's or Spotify's
+    own sign-in page, waits until you're signed in, writes what Audex needs to `out` and closes."""
+    kind, out = argv[0], argv[1]
+    hidden = "--hidden" in argv
+    try:
+        import pyi_splash
+        pyi_splash.close()
+    except Exception:
+        pass
+    result = {}
+    try:
+        import webview
+    except Exception as e:
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({"error": f"no browser component ({e})"}, f)
+        return 2
+    done = threading.Event()
+
+    class Api:
+        def token(self, tok):
+            if tok and not result.get("token"):
+                result["token"] = str(tok)
+                result["expires"] = time.time() + 50 * 60   # web player tokens last an hour
+                done.set()
+            return True
+
+    if kind == "google":
+        title, url = "Sign in with Google · Audex", GOOGLE_SIGNIN
+    else:
+        title, url = "Sign in to Spotify · Audex", ("https://open.spotify.com/" if hidden else SPOTIFY_SIGNIN)
+    win = webview.create_window(title, url, width=520, height=760, js_api=Api(), hidden=hidden,
+                                background_color="#101010", text_select=True)
+
+    def watch():
+        deadline = time.time() + (45 if hidden else 1800)
+        pokes = 0
+        hooked = None
+        while time.time() < deadline and not done.is_set():
+            time.sleep(0.8)
+            try:
+                cur = win.get_current_url() or ""
+            except Exception:
+                break   # the window was closed
+            try:
+                if kind == "google":
+                    if cur.startswith("https://music.youtube.com"):
+                        jar = {}
+                        for c in win.get_cookies() or []:
+                            for k, m in c.items():
+                                dom = (m["domain"] or "").lstrip(".")
+                                if dom.endswith("youtube.com") and k not in jar:
+                                    jar[k] = m.value
+                        if "SAPISID" in jar or "__Secure-3PAPISID" in jar:
+                            result["cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+                            done.set()
+                elif cur.startswith("https://open.spotify.com"):
+                    if hooked != cur:
+                        hooked = cur
+                        win.evaluate_js(SPOTIFY_HOOK)
+                    pokes += 1
+                    if pokes % 3 == 0:
+                        win.evaluate_js(SPOTIFY_HOOK + SPOTIFY_POKE)
+            except Exception as e:
+                log(f"sign-in window: {e!r}")
+        if not done.is_set() and hidden:
+            result["error"] = "not signed in"
+        try:
+            with open(out, "w", encoding="utf-8") as f:
+                json.dump(result, f)
+        except OSError:
+            pass
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
+    os.makedirs(WEB_PROFILE, exist_ok=True)
+    webview.start(watch, private_mode=False, storage_path=WEB_PROFILE)
+    if not os.path.exists(out):
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(result, f)
+    return 0
+
+
+def run_signin(kind, hidden=False):
+    """Open a sign-in window (in a helper process) and wait for it. Returns its result dict; {} if it was
+    closed before signing in. Call from a worker thread."""
+    fd, out = tempfile.mkstemp(prefix="audex-signin-", suffix=".json")
+    os.close(fd)
+    os.remove(out)
+    cmd = ([sys.executable] if FROZEN else [sys.executable, os.path.abspath(__file__)]) + ["--signin", kind, out]
+    if hidden:
+        cmd.append("--hidden")
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p.wait(timeout=60 if hidden else 1900)
+    except subprocess.TimeoutExpired:
+        p.kill()
+    except OSError as e:
+        raise RuntimeError(f"couldn't open the sign-in window ({e})")
+    try:
+        with open(out, encoding="utf-8") as f:
+            r = json.load(f)
+    except (OSError, ValueError):
+        r = {}
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+    if r.get("error") and not hidden:
+        raise RuntimeError(r["error"])
+    return r
+
+
+class SpotifyAccount:
+    """The signed-in Spotify account: a web player token, renewed quietly in the background when it runs out."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        try:
+            with open(SPOTIFY_FILE, encoding="utf-8") as f:
+                self.data = json.load(f)
+        except (OSError, ValueError):
+            self.data = {}
+
+    @property
+    def signed_in(self):
+        return bool(self.data.get("signed_in"))
+
+    @property
+    def name(self):
+        return self.data.get("name") or "Spotify"
+
+    def _save(self):
+        try:
+            with open(SPOTIFY_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+        except OSError:
+            pass
+
+    def set_token(self, tok, expires):
+        self.data.update(token=tok, expires=expires, signed_in=True)
+        try:
+            me = self._get("https://api.spotify.com/v1/me", renew=False)
+            self.data["name"] = me.get("display_name") or me.get("id")
+        except Exception as e:
+            log(f"spotify: /me failed: {e!r}")
+        self._save()
+
+    def sign_out(self):
+        self.data = {}
+        try:
+            os.remove(SPOTIFY_FILE)
+        except OSError:
+            pass
+
+    def token(self, fresh=False):
+        with self.lock:
+            if not fresh and self.data.get("token") and time.time() < float(self.data.get("expires") or 0):
+                return self.data["token"]
+            r = run_signin("spotify", hidden=True)   # the saved browser session gets a new token
+            if not r.get("token"):
+                raise RuntimeError("Spotify sign-in expired: sign in again in Settings")
+            self.data.update(token=r["token"], expires=r.get("expires") or time.time() + 2400)
+            self._save()
+            return self.data["token"]
+
+    def _get(self, url, renew=True, params=None):
+        tok = self.data.get("token") if not renew else self.token()
+        for attempt in range(3):
+            r = requests.get(url, params=params, timeout=20, headers={"Authorization": f"Bearer {tok}",
+                                                                      "User-Agent": BROWSER_UA})
+            if r.status_code == 401 and renew and attempt == 0:
+                tok = self.token(fresh=True)
+                continue
+            if r.status_code == 429:
+                time.sleep(min(10, int(r.headers.get("Retry-After") or 2)))
+                continue
+            r.raise_for_status()
+            return r.json()
+        r.raise_for_status()
+        return r.json()
+
+    def playlists(self):
+        out = [{"kind": "liked", "id": "liked", "name": "Liked Songs", "count": None}]
+        url = "https://api.spotify.com/v1/me/playlists"
+        params = {"limit": 50}
+        while url and len(out) < 500:
+            j = self._get(url, params=params)
+            params = None
+            for p in j.get("items") or []:
+                if p and p.get("id"):
+                    out.append({"kind": "playlist", "id": p["id"], "name": p.get("name") or "Playlist",
+                                "count": (p.get("tracks") or {}).get("total")})
+            url = j.get("next")
+        return out
+
+    def tracks(self, kind, sid):
+        if kind == "liked":
+            name, url, params = "Liked Songs", "https://api.spotify.com/v1/me/tracks", {"limit": 50}
+        else:
+            meta = self._get(f"https://api.spotify.com/v1/playlists/{sid}", params={"fields": "name"})
+            name = meta.get("name") or "Playlist"
+            url, params = f"https://api.spotify.com/v1/playlists/{sid}/tracks", {"limit": 100}
+        out = []
+        while url and len(out) < 10000:
+            j = self._get(url, params=params)
+            params = None
+            for it in j.get("items") or []:
+                t = (it or {}).get("track") or {}
+                if not t.get("name") or t.get("type", "track") != "track":
+                    continue
+                out.append({"key": t.get("uri") or f"{t['name']}|", "title": t["name"],
+                            "artist": ", ".join(a.get("name", "") for a in t.get("artists") or []),
+                            "ms": t.get("duration_ms") or 0})
+            url = j.get("next")
+        return name, out
 
 
 # ---------------------------------------------------------------- MP3 downloads
@@ -2365,7 +2702,7 @@ class Downloader:
                     opts["cookiefile"] = c
                 try:
                     with yt_dlp.YoutubeDL(opts) as ydl:
-                        ydl.download([url])
+                        ydl.extract_info(url, download=True, ie_key="Youtube")
                     if found():
                         return found(), None
                 except Exception as e:
@@ -3365,7 +3702,7 @@ class NowPlaying:
         tx = pad + size + int(34 * sc)
         tw = max(100, w - tx - pad)
         ty = pad + size * 0.18
-        c.create_text(tx, ty, text="NOW PLAYING" if t else "READY", anchor="nw", fill=T["accent"],
+        c.create_text(tx, ty, text="Now playing" if t else "Ready", anchor="nw", fill=T["accent"],
                       font=(HEAD, -int(13 * sc), "bold"))
         title = t["title"] if t else "Nothing playing yet"
         sub = (t.get("artist") or "") if t else "Search for a song, open a playlist, or paste a link."
@@ -3385,7 +3722,7 @@ class NowPlaying:
                                                    width=max(2, int(3 * sc)), fill=rgb(T["bg"]) + (150,))
             self._imgs["lyr"] = ImageTk.PhotoImage(pill.resize((bw, bh), Image.LANCZOS))
             c.create_image(tx, by, image=self._imgs["lyr"], anchor="nw", tags=("lyrbtn",))
-            c.create_text(tx + bw / 2, by + bh / 2, text="♪  LYRICS", fill=T["accent"],
+            c.create_text(tx + bw / 2, by + bh / 2, text="Lyrics", fill=T["accent"],
                           font=(HEAD, -int(13 * sc), "bold"), tags=("lyrbtn",))
             self.line_id = c.create_text(tx, by + bh + 20 * sc, text="", anchor="nw", fill=T["fg"], width=tw,
                                          font=(HEAD, -int(20 * sc), "bold"))
@@ -3410,7 +3747,7 @@ class NowPlaying:
         # up next
         nxt = self.app.up_next(3)
         if nxt:
-            c.create_text(pad, h - int(34 * sc), text="UP NEXT", anchor="w", fill=T["faint"],
+            c.create_text(pad, h - int(34 * sc), text="Up next", anchor="w", fill=T["faint"],
                           font=(HEAD, -int(12 * sc), "bold"))
             x = pad + int(80 * sc)
             for j, it in nxt:
@@ -4094,7 +4431,7 @@ OVERLAY_BASE_W = 420
 
 class Overlay:
     """Always-on-top, borderless, rounded, semi-transparent mini player you can drag anywhere.
-    Four size presets (right-click or Settings); drag the right edge to make it wider or narrower."""
+    Four size presets (right-click or Settings); drag any edge or corner to resize it."""
 
     def __init__(self, app):
         self.app = app
@@ -4125,7 +4462,7 @@ class Overlay:
         except tk.TclError:
             pass
         card = self.card = ctk.CTkFrame(w, fg_color=T["card"], bg_color=self.key, corner_radius=Z(20), border_width=1,
-                                        border_color=mix(T["card"], T["accent"], .45), width=int(self.bw),
+                                        border_color=mix(T["card"], T["fg"], .14), width=int(self.bw),
                                         height=Z(104))
         card.pack(fill="both", expand=True)
         card.pack_propagate(False)
@@ -4344,19 +4681,26 @@ class Overlay:
         return max(320 * self.z, min(1100 * self.z, float(w)))
 
     def _edge(self, e):
-        """'r' (right edge: width), 'b' (bottom edge: height), 'rb' (corner: both) or ''."""
+        """Which edges the pointer is on: any of 'l' 'r' (width) and 't' 'b' (height), or '' (drag to move)."""
         try:
-            right = self.card.winfo_rootx() + self.card.winfo_width()
-            bottom = self.card.winfo_rooty() + self.card.winfo_height()
+            x0, y0 = self.card.winfo_rootx(), self.card.winfo_rooty()
+            x1, y1 = x0 + self.card.winfo_width(), y0 + self.card.winfo_height()
         except tk.TclError:
             return ""
-        m = 14 * self.app.sc
-        return ("r" if 0 <= right - e.x_root <= m else "") + ("b" if 0 <= bottom - e.y_root <= m else "")
+        m = 10 * self.app.sc
+        h = "l" if 0 <= e.x_root - x0 <= m else ("r" if 0 <= x1 - e.x_root <= m else "")
+        v = "t" if 0 <= e.y_root - y0 <= m else ("b" if 0 <= y1 - e.y_root <= m else "")
+        return h + v
 
     def _cursor(self, edge):
-        names = {"r": ("sb_h_double_arrow",), "b": ("sb_v_double_arrow",),
-                 "rb": ("size_nw_se", "bottom_right_corner"), "": ("",)}[edge]
-        for n in names:
+        if IS_WIN:
+            names = {"l": "size_we", "r": "size_we", "t": "size_ns", "b": "size_ns", "lt": "size_nw_se",
+                     "rb": "size_nw_se", "rt": "size_ne_sw", "lb": "size_ne_sw", "": ""}
+        else:
+            names = {"l": "left_side", "r": "right_side", "t": "top_side", "b": "bottom_side",
+                     "lt": "top_left_corner", "rb": "bottom_right_corner", "rt": "top_right_corner",
+                     "lb": "bottom_left_corner", "": ""}
+        for n in (names.get(edge, ""), "sb_h_double_arrow" if edge in ("l", "r") else "fleur" if edge else ""):
             try:
                 self.win.configure(cursor=n)
                 return
@@ -4372,27 +4716,43 @@ class Overlay:
         edge = self._edge(e)
         if edge:
             h0 = self.bh or self.card.winfo_height() / self.app.sc
-            self._resizing = (edge, e.x_root, e.y_root, self.bw, h0)
+            cw, ch = self.card.winfo_width(), self.card.winfo_height()
+            # real pixels per size unit, measured (window scaling and the size preset both play in)
+            kx, ky = cw / max(1.0, self.bw), ch / max(1.0, h0)
+            self._resizing = (edge, e.x_root, e.y_root, self.bw, h0, self.win.winfo_x() + cw,
+                              self.win.winfo_y() + ch, kx, ky)
         else:
             self._resizing = None
 
     def _move(self, e):
         if self._resizing:
-            edge, x0, y0, w0, h0 = self._resizing
-            sc = self.app.sc
-            if "r" in edge:
-                w = self._clamp_w(w0 + (e.x_root - x0) / sc)
+            edge, x0, y0, w0, h0, right0, bottom0, kx, ky = self._resizing
+            gx, gy = self.win.winfo_x(), self.win.winfo_y()
+            if "r" in edge or "l" in edge:
+                d = (e.x_root - x0) / kx
+                w = self._clamp_w(w0 + d if "r" in edge else w0 - d)
                 if abs(w - self.bw) >= 2:
                     self.bw = w
                     self.card.configure(width=int(w))
+                    if "l" in edge:   # the right edge stays where it was
+                        gx = int(right0 - round(w * kx))
                     sw = self.win.winfo_screenwidth()
-                    if self.win.winfo_x() + w * sc > sw:   # keep it on screen while it grows
-                        self.win.geometry(f"+{int(max(0, sw - w * sc))}+{self.win.winfo_y()}")
-            if "b" in edge:
-                h = self._clamp_h(h0 + (e.y_root - y0) / sc)
+                    gx = int(max(0, min(gx, sw - w * kx)))   # keep it on screen while it grows
+            if "b" in edge or "t" in edge:
+                d = (e.y_root - y0) / ky
+                h = self._clamp_h(h0 + d if "b" in edge else h0 - d)
                 if self.bh is None or abs(h - self.bh) >= 2:
                     self.bh = h
                     self._layout(final=False)
+                    if "t" in edge:   # the bottom edge stays where it was
+                        try:
+                            self.win.update_idletasks()
+                            real = self.card.winfo_reqheight()
+                        except tk.TclError:
+                            real = round(h * ky)
+                        gy = int(max(0, bottom0 - real))
+            if (gx, gy) != (self.win.winfo_x(), self.win.winfo_y()):
+                self.win.geometry(f"+{gx}+{gy}")
             return
         self.win.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
 
@@ -4401,10 +4761,11 @@ class Overlay:
             edge = self._resizing[0]
             self._resizing = None
             self._cursor("")
-            if "r" in edge:
+            if "r" in edge or "l" in edge:
                 self.app.s["overlay_w"] = round(self.bw)
-            if "b" in edge:
+            if "b" in edge or "t" in edge:
                 self.app.s["overlay_h"] = round(self.bh)
+            self.app.s["overlay_pos"] = [self.win.winfo_x(), self.win.winfo_y()]
             self._layout()
             self.refresh()   # re-fits the text; the lyric line is redrawn on the next tick
             self.app._update_lyr()
@@ -4437,6 +4798,345 @@ class Overlay:
             pass
 
 
+def taskbar_info():
+    """Where the Windows taskbar is: (taskbar rect, left edge of the clock / tray area, light theme?, widgets
+    button shown?), or None."""
+    if not IS_WIN:
+        return None
+    try:
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        tb = u.FindWindowW("Shell_TrayWnd", None)
+        if not tb:
+            return None
+        r = wintypes.RECT()
+        u.GetWindowRect(tb, ctypes.byref(r))
+        rect = (r.left, r.top, r.right, r.bottom)
+        tray_left = None
+        tn = u.FindWindowExW(tb, 0, "TrayNotifyWnd", None)
+        if tn:
+            r2 = wintypes.RECT()
+            u.GetWindowRect(tn, ctypes.byref(r2))
+            if r.left < r2.left < r.right and r2.right - r2.left > 40:
+                tray_left = r2.left
+        light, widgets = False, True
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                light = winreg.QueryValueEx(k, "SystemUsesLightTheme")[0] == 1
+        except OSError:
+            pass
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") as k:
+                widgets = winreg.QueryValueEx(k, "TaskbarDa")[0] != 0
+        except OSError:
+            pass
+        return rect, tray_left, light, widgets
+    except Exception:
+        return None
+
+
+def fullscreen_app_in_front():
+    """A game or video is fullscreen: the taskbar is hidden, so the taskbar player hides too."""
+    if not IS_WIN:
+        return False
+    try:
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        fg = u.GetForegroundWindow()
+        if not fg:
+            return False
+        buf = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(fg, buf, 64)
+        if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            return False
+        r = wintypes.RECT()
+        u.GetWindowRect(fg, ctypes.byref(r))
+        mon = u.MonitorFromWindow(fg, 2)
+
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", ctypes.c_ulong)]
+        mi = MI()
+        mi.cbSize = ctypes.sizeof(MI)
+        u.GetMonitorInfoW(mon, ctypes.byref(mi))
+        m = mi.rcMonitor
+        return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+    except Exception:
+        return False
+
+
+class TaskbarPlayer:
+    """A slim player that sits on the Windows taskbar, next to the clock (or at its left end): cover, song,
+    and previous / play / next. Click the song to open Audex, scroll for volume, right-click for options."""
+
+    def __init__(self, app):
+        self.app = app
+        r = app.root
+        info = taskbar_info()
+        self.light = bool(info and info[2])
+        dark = not self.light
+        self.bgc = "#2b2b2b" if dark else "#fbfbfb"
+        self.line = "#3b3b3b" if dark else "#dcdcdc"
+        self.fgc = "#ffffff" if dark else "#1a1a1a"
+        self.dimc = "#a8a8a8" if dark else "#616161"
+        self.hov = "#3d3d3d" if dark else "#e9e9e9"
+        self.key = "#010101" if dark else "#fefefe"
+        w = self.win = tk.Toplevel(r)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.configure(bg=self.key)
+        w.attributes("-topmost", True)
+        if IS_WIN:
+            try:
+                w.attributes("-transparentcolor", self.key)
+            except tk.TclError:
+                pass
+        self.c = tk.Canvas(w, bg=self.key, highlightthickness=0, bd=0)
+        self.c.pack(fill="both", expand=True)
+        self._imgs = {}
+        self._card = None
+        self._cover = None
+        self._cover_url = None
+        self._hover = None
+        self._geo = None
+        self._prog = None
+        self._shown = False
+        self._styled = False
+        self._hwnd = None
+        self.c.bind("<Motion>", self._motion)
+        self.c.bind("<Leave>", lambda e: self._set_hover(None))
+        self.c.bind("<Button-1>", self._click)
+        self.c.bind("<Button-3>", self._menu)
+        self.c.bind("<MouseWheel>", lambda e: app._vol_step(4 if e.delta > 0 else -4))
+        self.c.bind("<Button-4>", lambda e: app._vol_step(4))
+        self.c.bind("<Button-5>", lambda e: app._vol_step(-4))
+        self._place()
+        self.refresh()
+        self._tick()
+
+    # ---- geometry
+    def _place(self):
+        sc = self.app.sc
+        info = taskbar_info()
+        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        if info:
+            (L, Tp, R, B), tray_left, _, widgets = info
+            if R - L < B - Tp:   # taskbar on the left / right edge of the screen: no room for it
+                return None
+        else:   # not Windows (or no taskbar found): sit at the bottom of the screen
+            L, Tp, R, B, tray_left, widgets = 0, sh - int(48 * sc), sw, sh, None, False
+        tbh = B - Tp
+        if tbh < 24 or Tp >= sh - 4:   # an auto-hiding taskbar that's tucked away
+            return None
+        H = max(30, tbh - 2 * max(4, int(tbh * .12)))
+        W = int(H * 7.4)
+        y = Tp + (tbh - H) // 2
+        if self.app.s.get("taskbar_side") == "left":
+            x = L + int(12 * sc) + (int(150 * sc) if widgets else 0)
+        else:
+            right = tray_left if tray_left else R - int(250 * sc)
+            x = right - W - int(10 * sc)
+        geo = (W, H, x, y)
+        if geo != self._geo:
+            self._geo = geo
+            self._card = None
+            self.win.geometry(f"{W}x{H}+{x}+{y}")
+            self.c.configure(width=W, height=H)
+            self.draw()
+        return geo
+
+    def _style_window(self):
+        """Never take the focus from the app you're in, and stay out of Alt+Tab."""
+        if self._styled or not IS_WIN:
+            return
+        try:
+            u = ctypes.windll.user32
+            hwnd = u.GetParent(self.win.winfo_id()) or self.win.winfo_id()
+            ex = u.GetWindowLongW(hwnd, -20)
+            u.SetWindowLongW(hwnd, -20, ex | 0x08000000 | 0x00000080)   # NOACTIVATE | TOOLWINDOW
+            self._hwnd = hwnd
+            self._styled = True
+        except Exception:
+            pass
+
+    def _tick(self):
+        """Stay above the taskbar (it comes to the front whenever it's clicked) and follow it around."""
+        try:
+            if not self.win.winfo_exists():
+                return
+            hide = fullscreen_app_in_front() or self.app.chill is not None
+            geo = None if hide else self._place()
+            if geo is None:
+                if self._shown:
+                    self.win.withdraw()
+                    self._shown = False
+            else:
+                if not self._shown:
+                    self.win.deiconify()
+                    self._shown = True
+                    self._style_window()
+                if self._hwnd:
+                    ctypes.windll.user32.SetWindowPos(self._hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            self.win.after(500, self._tick)
+        except tk.TclError:
+            pass
+
+    # ---- drawing
+    def _icon(self, name, color, px):
+        k = (name, color, px)
+        if k not in self._imgs:
+            im = draw_icon(name, color, px).resize((px, px), Image.LANCZOS)
+            self._imgs[k] = ImageTk.PhotoImage(im)
+        return self._imgs[k]
+
+    def _buttons(self):
+        W, H = self._geo[0], self._geo[1]
+        b = int(H * .74)
+        gap = int(H * .06)
+        x = W - int(H * .14) - b
+        out = []
+        for name in ("next", "play_pause", "prev"):
+            out.append((name, x, (H - b) // 2, b))
+            x -= b + gap
+        return out[::-1]
+
+    def draw(self):
+        if not self._geo:
+            return
+        W, H, _, _ = self._geo
+        c = self.c
+        try:
+            c.delete("all")
+        except tk.TclError:
+            return
+        if self._card is None:
+            im = round_card(W, H, max(6, int(H * .24)), self.bgc, self.line, self.key)
+            self._card = ImageTk.PhotoImage(im)
+        c.create_image(0, 0, image=self._card, anchor="nw")
+        pad = int(H * .16)
+        cs = H - 2 * pad
+        if self._cover is not None:
+            c.create_image(pad, pad, image=self._cover, anchor="nw")
+        else:
+            c.create_image(pad + cs // 2, pad + cs // 2, image=self._icon("note", self.dimc, int(cs * .6)))
+        btns = self._buttons()
+        tx = pad + cs + int(H * .24)
+        room = btns[0][1] - tx - int(H * .14)
+        t = self.app.current()
+        title = t["title"] if t else "Audex"
+        artist = (t.get("artist") or "") if t else "Nothing playing"
+        f1 = (FONT, -max(10, int(H * .3)), "bold")
+        f2 = (FONT, -max(9, int(H * .26)))
+        c.create_text(tx, H * .33, text=self.app._fit(title, f1, max(20, room)), font=f1, fill=self.fgc, anchor="w")
+        c.create_text(tx, H * .68, text=self.app._fit(artist, f2, max(20, room)), font=f2, fill=self.dimc,
+                      anchor="w")
+        playing = self.app._play_icon == "pause"
+        for name, bx, by, bs in btns:
+            if self._hover == name:
+                c.create_oval(bx, by, bx + bs, by + bs, fill=self.hov, outline="")
+            ic = ("pause" if playing else "play") if name == "play_pause" else name
+            px = int(bs * (.56 if name == "play_pause" else .46))
+            c.create_image(bx + bs / 2, by + bs / 2, image=self._icon(ic, self.fgc, px))
+        self._prog = None
+        self.set_progress(self.app.pos, self.app.dur)
+
+    def set_progress(self, pos, dur):
+        if not self._geo:
+            return
+        W, H = self._geo[0], self._geo[1]
+        r = max(6, int(H * .24))
+        x0, x1 = r, W - r
+        frac = max(0.0, min(1.0, (pos / dur) if dur else 0.0))
+        try:
+            if self._prog is None:
+                self._prog = self.c.create_line(x0, H - 2, x0, H - 2, fill=T["accent"], width=2)
+            self.c.coords(self._prog, x0, H - 2, x0 + (x1 - x0) * frac, H - 2)
+        except tk.TclError:
+            pass
+
+    def set_playing(self, playing):
+        self.draw()
+
+    def refresh(self):
+        t = self.app.current()
+        url = t.get("thumb") if t else None
+        if url != self._cover_url:
+            self._cover_url = url
+            self._cover = None
+            if url and self._geo:
+                H = self._geo[1]
+                cs = H - 2 * int(H * .16)
+
+                def work():
+                    rq = requests.get(url, timeout=10)
+                    rq.raise_for_status()
+                    im = square(Image.open(io.BytesIO(rq.content)).convert("RGB"))
+                    return rounded(im.resize((cs * 3, cs * 3), Image.LANCZOS), cs // 2).resize((cs, cs), Image.LANCZOS)
+
+                def done(im):
+                    if self._cover_url == url:
+                        self._cover = ImageTk.PhotoImage(im)
+                        self.draw()
+                self.app.task(work, done, fail=lambda m: None)
+        self.draw()
+
+    # ---- input
+    def _hit(self, e):
+        if not self._geo:
+            return None
+        for name, bx, by, bs in self._buttons():
+            if bx <= e.x <= bx + bs and by <= e.y <= by + bs:
+                return name
+        return None
+
+    def _set_hover(self, name):
+        if name != self._hover:
+            self._hover = name
+            self.draw()
+
+    def _motion(self, e):
+        try:
+            self.c.configure(cursor="hand2")
+        except tk.TclError:
+            pass
+        self._set_hover(self._hit(e))
+
+    def _click(self, e):
+        a = self.app
+        b = self._hit(e)
+        if b == "prev":
+            a.prev()
+        elif b == "next":
+            a.next()
+        elif b == "play_pause":
+            a.toggle()
+        else:
+            a.show_window()
+
+    def _menu(self, e):
+        a = self.app
+        right = a.s.get("taskbar_side", "right") != "left"
+        PopMenu(a, [("Open Audex", a.show_window), ("-", None),
+                    ("Next to the clock", lambda: self._side("right")),
+                    ("Left side of the taskbar", lambda: self._side("left")), ("-", None),
+                    ("Hide taskbar player", a.toggle_taskbar)],
+                e.x_root, e.y_root - 4, checked="Next to the clock" if right else "Left side of the taskbar")
+
+    def _side(self, side):
+        self.app._set("taskbar_side", side)
+        self._geo = None
+        self._place()
+
+    def destroy(self):
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+
 # ---------------------------------------------------------------- the app
 class App:
     def __init__(self, root, settings):
@@ -4461,6 +5161,8 @@ class App:
         self._img_cache = {}
         self.tray = None
         self.overlay = None
+        self.taskbar = None
+        self.spotify = SpotifyAccount()
         self.engine = None
         self.resolver = Resolver()
         self._load_token = None
@@ -4536,6 +5238,8 @@ class App:
         self.show("now" if self.s.get("start_page") == "now" else "home")
         if self.s.get("overlay_on"):
             self.root.after(400, self.toggle_overlay)
+        if self.s.get("taskbar_on"):
+            self.root.after(700, self.toggle_taskbar)
         self.root.after(80, self._pump)
         self.rpc = None
         self._rpc_last = None
@@ -4679,7 +5383,7 @@ class App:
             self.ic[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
         return self.ic[key]
 
-    def round_play_img(self, name, size, glow=True):
+    def round_play_img(self, name, size, glow=False):
         key = ("round", name, size, glow, T["accent"])
         if key not in self.ic:
             im, total = glow_button(name, size, T["accent"], T["accent2"], T["on_accent"], glow=glow)
@@ -4866,16 +5570,11 @@ class App:
             ctk.CTkFrame(left, fg_color="transparent", width=6, height=1).pack(side="left")
         li = app_icon(96)
         ctk.CTkLabel(left, text="", image=ctk.CTkImage(li, li, size=(30, 30))).pack(side="left")
-        self.tb_word = ctk.CTkLabel(left, text="AUDEX", font=ctk.CTkFont(family=HEAD, size=16, weight="bold"),
+        self.tb_word = ctk.CTkLabel(left, text="Audex", font=ctk.CTkFont(family=HEAD, size=17, weight="bold"),
                                     text_color=T["fg"])
         self.tb_word.pack(side="left", padx=(10, 8))
         if self.flow:
             self._build_flow_nav(left)
-        else:
-            ctk.CTkButton(left, text=T["name"].upper(), height=24, width=0, corner_radius=7, border_width=1,
-                          border_color=T["line"], fg_color=T["side"], hover_color=T["hover"], text_color=T["dim"],
-                          font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11, weight="bold"),
-                          command=lambda: self.show("settings")).pack(side="left")
         # central search
         box = self.tb_search = ctk.CTkFrame(tb, fg_color=T["side"], corner_radius=21 if self.flow else 14,
                                             border_width=1, border_color=T["line"], height=42, width=520)
@@ -4926,8 +5625,8 @@ class App:
 
     def _build_flow_nav(self, master):
         """Flow layout: the pages as a glowing capsule in the top bar; the open page shows its name."""
-        cap = self.flow_nav = ctk.CTkFrame(master, fg_color=mix(T["side"], T["accent"], .05), corner_radius=22,
-                                           border_width=1, border_color=mix(T["line"], T["accent"], .35), height=44)
+        cap = self.flow_nav = ctk.CTkFrame(master, fg_color=T["side"], corner_radius=22,
+                                           border_width=1, border_color=T["line"], height=44)
         cap.pack(side="left", padx=(14, 0))
         self.nav, self.nav_labels = {}, {}
         for key, label, ic in self.FLOW_NAV:
@@ -5040,10 +5739,9 @@ class App:
                                          border_color=T["line"], width=72 if small else 224)
         sb.grid(row=1, column=0, sticky="nsw", padx=(12, 6), pady=(0, 6))
         sb.pack_propagate(False)
-        sec = ctk.CTkFont(family=HEAD, size=11, weight="bold")
+        sec = ctk.CTkFont(family=HEAD, size=12, weight="bold")
         if not small:
-            ctk.CTkLabel(sb, text="NAVIGATE", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=22,
-                                                                                               pady=(16, 6))
+            ctk.CTkFrame(sb, fg_color="transparent", height=12).pack()
         else:
             ctk.CTkFrame(sb, fg_color="transparent", height=10).pack()
         self.nav = {}
@@ -5066,7 +5764,7 @@ class App:
             self.nav[key] = (b, ic, dot)
         self.pins = None
         if not small:
-            ctk.CTkLabel(sb, text="PINNED", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=22,
+            ctk.CTkLabel(sb, text="Pinned", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=22,
                                                                                              pady=(18, 4))
             self.pins = ctk.CTkFrame(sb, fg_color="transparent")
             self.pins.pack(fill="x", padx=12)
@@ -5141,12 +5839,12 @@ class App:
         self.main.grid_configure(padx=(lp, 6))
         p = self.rpanel = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=26 if self.flow else 20,
                                        border_width=1,
-                                       border_color=mix(T["line"], T["accent"], .3) if self.flow else T["line"],
+                                       border_color=T["line"],
                                        width=284)
         p.grid(row=1, column=2, sticky="nse", padx=(0, 12), pady=(0, 6))
         p.pack_propagate(False)
         sec = ctk.CTkFont(family=HEAD, size=11, weight="bold")
-        ctk.CTkLabel(p, text="NOW PLAYING", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=20,
+        ctk.CTkLabel(p, text="Now playing", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=20,
                                                                                              pady=(16, 8))
         self.panel_cover = ctk.CTkLabel(p, text="", width=244, height=244, cursor="hand2")
         self.panel_cover.pack(padx=20)
@@ -5156,7 +5854,7 @@ class App:
         self.panel_title.pack(fill="x", padx=20, pady=(10, 0))
         self.panel_artist = ctk.CTkLabel(p, text="", font=self.f_body, text_color=T["dim"], anchor="w")
         self.panel_artist.pack(fill="x", padx=20)
-        ctk.CTkLabel(p, text="UP NEXT", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=20,
+        ctk.CTkLabel(p, text="Up next", font=sec, text_color=T["faint"], anchor="w").pack(fill="x", padx=20,
                                                                                          pady=(14, 4))
         self.panel_list = ctk.CTkFrame(p, fg_color="transparent")
         self.panel_list.pack(fill="both", expand=True, padx=10)
@@ -5483,7 +6181,7 @@ class App:
         tx = x + cs + int(24 * sc)
         tw = ox + w - tx - 30 * sc
         top = oy + (h - cs) // 2
-        label = "●  FEATURED FOR YOU" + ("  ·  " + self._hero_label.upper() if self._hero_label else "")
+        label = "Featured" + ("  ·  " + self._hero_label if self._hero_label else "")
         f_chip = self._font(11, True, True)
         label = self._fit(label, f_chip, tw - 30 * sc)
         tid = c.create_text(tx + 12 * sc, top + 14 * sc, text=label, anchor="w", fill=T["fg"], font=f_chip,
@@ -6418,7 +7116,19 @@ class App:
         self.pill(b, "Open my library", self._open_account_library, primary=True, icon="library").pack(side="left")
         self.pill(b, "Disconnect", self.disconnect_account).pack(side="left", padx=8)
         self.acct_form = ctk.CTkFrame(self.acct_card, fg_color="transparent")
-        steps = ("See your own playlists and Liked songs. Takes about a minute:\n"
+        ctk.CTkLabel(self.acct_form, text="See your own playlists, Liked songs and mixes. Google's sign-in page "
+                     "opens in a window; your login stays on this PC.", font=self.f_body, text_color=T["dim"],
+                     anchor="w", justify="left", wraplength=560).pack(anchor="w")
+        grow = ctk.CTkFrame(self.acct_form, fg_color="transparent")
+        grow.pack(fill="x", pady=(12, 0))
+        self.acct_google = self.pill(grow, "Sign in with Google", self.google_signin, primary=True, icon="account")
+        self.acct_google.pack(side="left")
+        self.acct_more = ctk.CTkButton(self.acct_form, text="▸  Paste a login instead (advanced)", width=0, height=26,
+                                       fg_color="transparent", hover_color=T["card2"], text_color=T["dim"],
+                                       font=self.f_small, anchor="w", command=lambda: self._acct_manual())
+        self.acct_more.pack(anchor="w", pady=(10, 0))
+        self.acct_manual = ctk.CTkFrame(self.acct_form, fg_color="transparent")
+        steps = ("If the sign-in window doesn't work on this PC, copy your login from a browser:\n"
                  "  1.  Open  music.youtube.com  in your browser (Chrome, Edge, Firefox…) and sign in.\n"
                  "  2.  Press  F12  to open developer tools and click the  Network  tab.\n"
                  "  3.  Type  prettyPrint  in the Network filter box, then play any song or click Library / Explore.\n"
@@ -6426,20 +7136,20 @@ class App:
                  "        (bash or cmd, either works; Copy request headers works too).\n"
                  "  5.  Click in the box below, press Ctrl+V, then Connect.\n"
                  "Your login stays on this PC (in your user folder) and is only ever sent to YouTube.")
-        steps_lbl = ctk.CTkLabel(self.acct_form, text=steps, font=self.f_body, text_color=T["dim"], anchor="w",
+        steps_lbl = ctk.CTkLabel(self.acct_manual, text=steps, font=self.f_body, text_color=T["dim"], anchor="w",
                                  justify="left")
         steps_lbl.pack(anchor="w")
         self.wrap_to(steps_lbl, self.acct_card, 60)
-        self.acct_text = ctk.CTkTextbox(self.acct_form, height=90, fg_color=T["card2"], text_color=T["fg"],
+        self.acct_text = ctk.CTkTextbox(self.acct_manual, height=90, fg_color=T["card2"], text_color=T["fg"],
                                         corner_radius=12, border_width=0,
                                         font=ctk.CTkFont(family="Consolas" if IS_WIN else "Courier", size=11))
         self.acct_text.pack(fill="x", pady=(12, 10))
-        row = ctk.CTkFrame(self.acct_form, fg_color="transparent")
+        row = ctk.CTkFrame(self.acct_manual, fg_color="transparent")
         row.pack(fill="x")
-        self.acct_btn = self.pill(row, "Connect", self.connect_account, primary=True, icon="account")
+        self.acct_btn = self.pill(row, "Connect", lambda: self.connect_account())
         self.acct_btn.pack(side="left")
-        self.acct_err = ctk.CTkLabel(row, text="", font=self.f_body, text_color=T["accent"], anchor="w",
-                                     justify="left", wraplength=560)
+        self.acct_err = ctk.CTkLabel(grow, text="", font=self.f_body, text_color=T["accent"], anchor="w",
+                                     justify="left", wraplength=460)
         self.acct_err.pack(side="left", padx=14, fill="x", expand=True)
 
         S = self.set_section
@@ -6472,6 +7182,10 @@ class App:
                           lambda m: self.slider(m, 0.4, 1.0, lambda v: self.set_overlay_alpha(float(v)),
                                                 number_of_steps=12, width=200))
         self.ov_alpha.set(self.s["overlay_alpha"])
+        self.sw_taskbar = R(ov, "Taskbar player", "A slim player on the Windows taskbar, next to the clock. "
+                            "Right-click it to move it to the left side.",
+                            self.onoff(lambda: self.toggle_taskbar() if bool(self.sw_taskbar.get()) != bool(self.taskbar)
+                                       else None, bool(self.s.get("taskbar_on"))))
         self.sw_ovstart = R(ov, "Open with Audex", "Show the overlay when Audex starts.",
                             self.onoff(lambda: self._set("overlay_on", bool(self.sw_ovstart.get())),
                                         self.s["overlay_on"]))
@@ -6515,15 +7229,22 @@ class App:
 
         # spotify
         sp = S(f, "Spotify sync", "link", "Bring your Spotify playlists over")
-        R(sp, "Import a playlist", "Paste a Spotify link: Audex finds every song on YouTube Music. With your account "
-                                   "connected it becomes a real YouTube Music playlist.",
-          lambda m: self.pill(m, "Import…", lambda: self.import_spotify(), primary=True, icon="link"), first=True)
+        self.sp_acct = None
+
+        def acct_box(m):
+            self.sp_acct = ctk.CTkFrame(m, fg_color="transparent")
+            return self.sp_acct
+        self._sp_acct_desc = R(sp, "Spotify account", " ", acct_box, first=True, desc_ref=True)
+        R(sp, "Import a playlist link", "Paste a Spotify link: Audex finds every song on YouTube Music. With your "
+                                        "YouTube Music account connected it becomes a real playlist.",
+          lambda m: self.pill(m, "Import…", lambda: self.import_spotify(), icon="link"))
         R(sp, "Keep in sync", "Songs you add on Spotify later are copied over every time Audex starts.",
           lambda m: self.pill(m, "Sync now", lambda: self.sync_spotify(manual=True), icon="refresh"))
         self.set_divider(sp)
         self.sp_box = ctk.CTkFrame(sp, fg_color="transparent")
         self.sp_box.pack(fill="x", padx=22, pady=(10, 18))
         self._refresh_spotify_ui()
+        self._refresh_spotify_acct()
 
         # app
         ap2 = S(f, "App", "settings", None)
@@ -6647,8 +7368,8 @@ class App:
     # ------------------------------------------------ player bar
     def _build_player(self):
         if self.flow:   # a floating dock with a soft accent edge
-            p = self.player = ctk.CTkFrame(self.root, fg_color=mix(T["side"], T["accent"], .05), corner_radius=32,
-                                           border_width=1, border_color=mix(T["line"], T["accent"], .5), height=86)
+            p = self.player = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=28,
+                                           border_width=1, border_color=T["line"], height=86)
             p.grid(row=2, column=0, columnspan=3, sticky="ew", padx=26, pady=(8, 16))
         else:
             p = self.player = ctk.CTkFrame(self.root, fg_color=T["side"], corner_radius=22, border_width=1,
@@ -6742,6 +7463,8 @@ class App:
             self.btn_play.configure(image=self.ic[key])
         if self.overlay:
             self.overlay.set_playing(name == "pause")
+        if self.taskbar:
+            self.taskbar.set_playing(name == "pause")
         if self.chill and getattr(self, "_chill_play", None) != name:
             self._chill_play = name
             self.chill.set_playing(name == "pause")
@@ -6802,6 +7525,10 @@ class App:
         if self.overlay:
             self.overlay.destroy()
             self.overlay = None
+        tbp = self.taskbar is not None
+        if self.taskbar:
+            self.taskbar.destroy()
+            self.taskbar = None
         for j in list(self._jobs.values()):
             try:
                 self.root.after_cancel(j)
@@ -6837,6 +7564,8 @@ class App:
             self.show(state["page"] or "settings")
         if ov:
             self.toggle_overlay()
+        if tbp:
+            self.toggle_taskbar()
         self.save_settings()
 
     # ------------------------------------------------ search / items
@@ -7353,13 +8082,49 @@ class App:
                 self.refresh_account()
         self.task(work, done, fail)
 
-    def connect_account(self):
-        raw = self.acct_text.get("1.0", "end")
-        try:
-            cookie, authuser = parse_login(raw)
-        except ValueError as e:
-            self.acct_err.configure(text=str(e))
-            return
+    def google_signin(self):
+        """Google's own sign-in page in a window: sign in like in a browser, Audex takes it from there."""
+        self.acct_err.configure(text="")
+        self.acct_google.configure(state="disabled", text="Waiting for you to sign in…")
+
+        def work():
+            r = run_signin("google")
+            if not r.get("cookie"):
+                raise RuntimeError("closed")
+            return r["cookie"]
+
+        def back():
+            self.acct_google.configure(state="normal", text="Sign in with Google")
+
+        def done(cookie):
+            back()
+            self.connect_account(cookie=cookie, authuser="0")
+
+        def fail(m):
+            back()
+            if m != "closed":
+                log(f"google sign-in window failed: {m}")
+                self.acct_err.configure(text=f"The sign-in window didn't work here ({short(m, 80)}). "
+                                             "Use “Paste a login instead” below.")
+                self._acct_manual(True)
+        self.task(work, done, fail)
+
+    def _acct_manual(self, show=None):
+        show = (not self.acct_manual.winfo_ismapped()) if show is None else show
+        if show:
+            self.acct_manual.pack(fill="x", pady=(14, 0))
+        else:
+            self.acct_manual.pack_forget()
+        self.acct_more.configure(text=("▾  " if show else "▸  ") + "Paste a login instead (advanced)")
+
+    def connect_account(self, cookie=None, authuser="0"):
+        if cookie is None:
+            raw = self.acct_text.get("1.0", "end")
+            try:
+                cookie, authuser = parse_login(raw)
+            except ValueError as e:
+                self.acct_err.configure(text=str(e))
+                return
         self.acct_err.configure(text="")
         self.acct_btn.configure(state="disabled", text="Connecting…")
         tmp = AUTH_FILE + ".new"
@@ -7613,6 +8378,7 @@ class App:
         if i < self.index:
             self.index -= 1
         self.refresh_queue()
+        self._lt_acted()
 
     def clear_queue(self):
         if 0 <= self.index < len(self.queue):
@@ -7621,16 +8387,13 @@ class App:
         else:
             self.queue, self.index = [], -1
         self.refresh_queue()
+        self._lt_acted()
 
     def play_now(self, item):
-        if self._lt_guest_action("play", track=self._lt_track(item)):
-            return
         self.queue = [dict(item)]
         self.play_index(0)
 
     def enqueue(self, item, nxt=False):
-        if self._lt_guest_action("add", track=self._lt_track(item), next=nxt):
-            return
         if nxt and self.index >= 0:
             self.queue.insert(self.index + 1, dict(item))
         else:
@@ -7640,8 +8403,10 @@ class App:
         self._prefetch()
         if self.index < 0:
             self.play_index(len(self.queue) - 1)
-        elif self.page == "queue":
-            self.refresh_queue()
+        else:
+            if self.page == "queue":
+                self.refresh_queue()
+            self._lt_acted()
 
     def up_next(self, n=3):
         out = []
@@ -7650,17 +8415,13 @@ class App:
         return out
 
     def _play_index_local(self, i):
-        g, self.lt_guest = getattr(self, "lt_guest", False), False
+        g, self._lt_applying = getattr(self, "_lt_applying", False), True
         try:
             self.play_index(i)
         finally:
-            self.lt_guest = g
+            self._lt_applying = g
 
     def play_index(self, i):
-        if getattr(self, "lt_guest", False):   # e.g. double-clicking a song in the queue
-            if 0 <= i < len(self.queue):
-                self._lt_guest_action("play", track=self._lt_track(self.queue[i]))
-            return
         if not (0 <= i < len(self.queue)):
             return
         self._flush_play()
@@ -7689,9 +8450,10 @@ class App:
         self._refresh_now()
         if self.page == "queue":
             self.refresh_queue()
-        if self.s["autoplay"] and len(self.queue) - i <= 2:
+        if self.s["autoplay"] and len(self.queue) - i <= 2 and not self._lt_follower():
             self._fetch_radio()
         self._prefetch()
+        self._lt_acted(paused=False)
 
     def _refresh_now(self):
         t = self.current()
@@ -7711,6 +8473,8 @@ class App:
         self._sync_like()
         if self.overlay:
             self.overlay.refresh()
+        if self.taskbar:
+            self.taskbar.refresh()
         self._load_np_cover(t)
         self._load_lyrics(t)
         self.refresh_panel()
@@ -7964,7 +8728,7 @@ class App:
         x, y = b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 4
         lt = getattr(self, "lt", None)
         if not lt:
-            self.popup_menu([("Start a session (you're the DJ)", self.lt_host_start),
+            self.popup_menu([("Start a session", self.lt_host_start),
                              ("Join a friend's session…", self.lt_join)], x, y)
             return
         entries = [(f"Code: {lt.code}   (click to copy the invite)", self.lt_copy_invite), ("-", None)]
@@ -7989,8 +8753,13 @@ class App:
         self._lt_host_id = None
         self._lt_target = None
         self._lt_last_sent = None
+        self._lt_applying = False
+        self._lt_ver = (0, "")
         self.lt = Room(code, lambda m: self.ui.put(("call", lambda: self._lt_msg(m))),
                        lambda ok: self.ui.put(("call", lambda: self._lt_conn(ok))))
+        # everyone in the room can steer; whoever changed something last is the "leader" whose player the
+        # others follow (the host leads until someone else touches the controls)
+        self._lt_leader = self.lt.me if host else None
         if host:
             self._lt_host_id = self.lt.me
         self._lt_names[self.lt.me] = name + " (you)"
@@ -8000,16 +8769,19 @@ class App:
     def lt_host_start(self):
         self._lt_open(new_room_code(), True)
         self.lt_copy_invite()
-        self.toast(f"👥 Session started: code {self.lt.code} (invite copied). Everyone hears what you play.", 9000)
+        self.toast(f"Session started: code {self.lt.code} (invite copied). Anyone who joins can pick songs too.",
+                   9000)
         self._lt_broadcast(force=True)
 
     def lt_join(self, code=None):
+        if not self.s.get("display_name"):
+            self._lt_name()
         code = clean_room_code(code or self._ask_text("Enter the code your friend sent you (like K7P2-9QXM)",
                                                       "Join a session"))
         if not code:
             return
         self._lt_open(code, False)
-        self.toast(f"Joining {code}… waiting for the host", 8000)
+        self.toast(f"Joining {code}…", 6000)
 
     def lt_leave(self):
         lt = getattr(self, "lt", None)
@@ -8025,6 +8797,8 @@ class App:
     def _lt_conn(self, ok):
         if getattr(self, "lt", None):
             self.toast("Listen together: reconnected" if ok else "Listen together: connection lost, retrying…", 4000)
+            if ok and self._lt_leader == self.lt.me:
+                self._lt_broadcast(force=True)
 
     def _lt_ui(self):
         try:
@@ -8039,30 +8813,53 @@ class App:
         except (AttributeError, tk.TclError):
             pass
 
-    def _lt_state(self):
+    def _lt_follower(self):
+        """In a room and someone else's player is the one to follow: don't move on or fetch radio by yourself."""
+        lt = getattr(self, "lt", None)
+        return bool(lt) and getattr(self, "_lt_leader", None) != lt.me
+
+    def _lt_acted(self, paused=None):
+        """This user changed something (song, pause, seek, queue): it happened here straight away; now tell
+        everyone, and become the one the others follow."""
+        lt = getattr(self, "lt", None)
+        if not lt or getattr(self, "_lt_applying", False):
+            return
+        self._lt_leader = lt.me
+        self._lt_target = None
+        self._lt_ver = (self._lt_ver[0] + 1, lt.me)
+        self.root.after(30, lambda: self._lt_broadcast(force=True, paused=paused))
+
+    def _lt_state(self, paused=None):
         t = self.current()
         p0, t0 = self._pos_at
-        pos = p0 + (time.time() - t0) if self._clock_runs else p0
+        if paused is None:
+            paused = self._play_icon == "play"
+        pos = p0 + (time.time() - t0) if (self._clock_runs and not paused) else p0
         return {"track": self._lt_track(t) if t else None, "pos": round(pos, 2), "at": time.time(),
-                "paused": not self._clock_runs or self._play_icon == "play",
-                "next": [self._lt_track(x) for _, x in self.up_next(3)]}
+                "paused": bool(paused), "next": [self._lt_track(x) for _, x in self.up_next(40)]}
 
-    def _lt_broadcast(self, force=False):
-        """Host: send the playback state when it changed (song, pause, or a seek)."""
-        if not (getattr(self, "lt", None) and self.lt_host):
+    def _lt_broadcast(self, force=False, paused=None):
+        """Leader: send the playback state when it changed (song, pause, a seek or the queue)."""
+        lt = getattr(self, "lt", None)
+        if not lt or self._lt_leader != lt.me:
             return
-        st = self._lt_state()
-        key = ((st["track"] or {}).get("id"), st["paused"])
+        st = self._lt_state(paused)
+        key = ((st["track"] or {}).get("id"), st["paused"], tuple(x.get("id") for x in st["next"][:8]))
         last = self._lt_last_sent
         if not force and last and last[0] == key:
             exp = last[1] + (0 if st["paused"] else time.time() - last[2])
-            if abs(exp - st["pos"]) < 2.5:
+            if abs(exp - st["pos"]) < 2.0 and time.time() - last[2] < 20:
                 return
         self._lt_last_sent = (key, st["pos"], time.time())
-        self.lt.send(t="state", **st)
+        lt.send(t="state", v=self._lt_ver[0], name=self.s.get("display_name"), **st)
+
+    def _lt_roster(self):
+        self.lt.send(t="roster", names={k: v.replace(" (you)", "") for k, v in self._lt_names.items()},
+                     host=self.lt.me)
 
     def _lt_msg(self, m):
-        if not getattr(self, "lt", None):
+        lt = getattr(self, "lt", None)
+        if not lt:
             return
         t, who = m.get("t"), m.get("from")
         name = str(m.get("name") or self._lt_names.get(who) or "Someone")[:24]
@@ -8071,14 +8868,16 @@ class App:
             self._lt_names[who] = name
             if m.get("host"):
                 self._lt_host_id = who
+                if self._lt_leader is None:
+                    self._lt_leader = who
             if self.lt_host:
-                self.lt.send(t="roster", names={k: v.replace(" (you)", "") for k, v in self._lt_names.items()},
-                             host=self.lt.me)
+                self._lt_roster()
+            if self._lt_leader == lt.me:
                 self._lt_broadcast(force=True)
             if new:
-                self.toast(f"👥 {name} joined", 4000)
+                self.toast(f"{name} joined", 4000)
         elif t == "roster" and self.lt_guest:
-            me = self.lt.me
+            me = lt.me
             self._lt_names = {k: (v + " (you)" if k == me else v) for k, v in (m.get("names") or {}).items()}
             self._lt_names.setdefault(me, self.s.get("display_name", "You") + " (you)")
             self._lt_host_id = m.get("host")
@@ -8086,71 +8885,88 @@ class App:
             if self._lt_names.pop(who, None):
                 self.toast(f"{name} left", 3500)
                 if self.lt_host:
-                    self.lt.send(t="roster", names={k: v.replace(" (you)", "") for k, v in self._lt_names.items()},
-                                 host=self.lt.me)
+                    self._lt_roster()
+                    if self._lt_leader == who:   # whoever led left: the host carries on from where it is
+                        self._lt_acted()
         elif t == "end" and self.lt_guest:
-            self.lt.close()
+            lt.close()
             self.lt = None
             self.lt_guest = False
             self.toast("The host ended the listening session", 6000)
-        elif t == "state" and self.lt_guest:
-            self._lt_host_id = who
-            self._lt_apply(m)
+        elif t == "state":
+            ver = (int(m.get("v") or 0), str(who or ""))
+            if ver < self._lt_ver:
+                return   # older than what we already have (two people pressed at once: the later one wins)
+            changed = ver != self._lt_ver and self._lt_ver[0] > 0   # someone pressed something (not a resync)
+            self._lt_ver, self._lt_leader = ver, who
+            if who not in self._lt_names:
+                self._lt_names[who] = name
+            self._lt_apply(m, name if changed else None)
         elif self.lt_host and t in ("ctl", "play", "add"):
-            # guests can steer: their buttons arrive here and the host's player does it for everyone
+            # older Audex versions send their buttons to the host instead of playing them themselves
             tr = m.get("track")
             if t == "play" and tr:
                 self.play_now(tr)
-                self.toast(f"{name} played “{short(tr.get('title'), 30)}”", 4000)
             elif t == "add" and tr:
                 self.enqueue(tr, nxt=bool(m.get("next")))
-                self.toast(f"{name} added “{short(tr.get('title'), 30)}”", 4000)
             elif t == "ctl":
                 {"toggle": self.toggle, "next": self.next, "prev": self.prev}.get(m.get("do"), lambda: None)()
         self._lt_ui()
 
-    def _lt_apply(self, m):
-        """Guest: follow the host's song, position and pause state."""
+    def _lt_apply(self, m, by=None):
+        """Follow the leader's song, position and pause state (as fast as the message got here)."""
         tr = m.get("track")
         if not tr:
             return
+        now = time.time()
+        at = float(m.get("at") or 0)
+        rx = float(m.get("_rx") or now)
+        # the sender's clock may be off: trust its timestamp only if it's close to when the message arrived
+        t0 = at if 0 <= rx - at < 3 else rx - 0.25
+        paused = bool(m.get("paused"))
+        self._lt_target = {"pos": float(m.get("pos") or 0) + (0 if paused else now - t0), "at": now,
+                           "paused": paused, "id": tr["id"]}
         cur = self.current()
-        self._lt_target = {"pos": float(m.get("pos") or 0), "at": float(m.get("at") or time.time()),
-                           "paused": bool(m.get("paused")), "id": tr["id"]}
-        if not cur or cur.get("id") != tr["id"]:
-            self.queue = [tr] + [x for x in (m.get("next") or []) if x]
-            self._lt_playing = True
-            self._play_index_local(0)
-        else:
-            self.queue[self.index + 1:] = [x for x in (m.get("next") or []) if x]
-            self.refresh_panel()
+        nxt = [x for x in (m.get("next") or []) if isinstance(x, dict) and x.get("id")]
+        self._lt_applying = True
+        try:
+            if not cur or cur.get("id") != tr["id"]:
+                if 0 <= self.index + 1 < len(self.queue) and self.queue[self.index + 1].get("id") == tr["id"]:
+                    keep = self.queue[:self.index + 2]
+                else:
+                    keep = self.queue[:self.index + 1] + [tr]
+                keep = keep[-100:]
+                self.queue = keep + nxt
+                self._play_index_local(len(keep) - 1)
+                if by:
+                    self.toast(f"{by} played “{short(tr.get('title'), 34)}”", 3500)
+            else:
+                self.queue[self.index + 1:] = nxt
+                self.refresh_panel()
+                if self.page == "queue":
+                    self.refresh_queue()
+        finally:
+            self._lt_applying = False
         self._lt_follow()
 
     def _lt_follow(self, s=None):
-        """Guest: once the song is actually playing, line it up with the host (seek / pause)."""
+        """Once the song is actually playing, line it up with the leader (seek / pause)."""
         tg = getattr(self, "_lt_target", None)
         cur = self.current()
-        if not (tg and getattr(self, "lt", None) and self.lt_guest and cur and cur.get("id") == tg["id"]):
+        if not (tg and self._lt_follower() and cur and cur.get("id") == tg["id"]):
             return
         if s is None or s["pos"] is None or s.get("loading") or s["idle"]:
             return
-        want = tg["pos"] + (0 if tg["paused"] else time.time() - tg["at"])
-        if abs(s["pos"] - want) > 1.5 and (not self.dur or want < self.dur - 1):
-            self.engine.send("seek", max(0.0, want))
-            self._pos_at = (want, time.time())
+        now = time.time()
+        want = tg["pos"] + (0 if tg["paused"] else now - tg["at"])
+        if abs(s["pos"] - want) > 0.8 and (not self.dur or want < self.dur - 1):
+            self.engine.send("seek", max(0.0, want + 0.15))   # a seek takes a moment to land
+            self._pos_at = (want, now)
         if bool(s["paused"]) != tg["paused"]:
             self.engine.send("toggle")
-        self._lt_target = dict(tg, pos=want, at=time.time()) if not tg["paused"] else tg
-        if abs(s["pos"] - want) <= 1.5 and bool(s["paused"]) == tg["paused"]:
-            self._lt_target = None   # in sync: stop correcting until the host sends something new
-
-    def _lt_guest_action(self, t, **kw):
-        """Guest pressed a control: send it to the host instead of doing it locally."""
-        if getattr(self, "lt", None) and self.lt_guest:
-            self.lt.send(t=t, name=self.s.get("display_name"), **kw)
-            self.toast("Sent to the host ✓", 2000)
-            return True
-        return False
+        self._lt_target = dict(tg, pos=want, at=now)
+        if abs(s["pos"] - want) <= 0.8 and bool(s["paused"]) == tg["paused"]:
+            self._lt_target = None   # in sync: stop correcting until something new arrives
 
     # ------------------------------------------------ Spotify import / sync
     def import_spotify(self, link=None):
@@ -8225,7 +9041,7 @@ class App:
                           "synced": time.time()}
             self.save_settings()
             self._refresh_spotify_ui()
-            self.toast(f"✔ “{short(name, 30)}” is now a YouTube Music playlist with {len(vids)} songs{note}. "
+            self.toast(f"“{short(name, 30)}” is now a YouTube Music playlist with {len(vids)} songs{note}. "
                        "New songs added on Spotify sync over automatically.", 9000)
             if self.page == "library":
                 self.refresh_library()
@@ -8245,7 +9061,15 @@ class App:
             added = {}
             for pid, ln in links.items():
                 try:
-                    _, songs = spotify_tracks(ln["kind"], ln["id"])
+                    if ln["kind"] == "liked" or (self.spotify.signed_in and ln["kind"] == "playlist"):
+                        try:
+                            _, songs = self.spotify.tracks(ln["kind"], ln["id"])
+                        except Exception:
+                            if ln["kind"] == "liked":
+                                raise
+                            _, songs = spotify_tracks(ln["kind"], ln["id"])
+                    else:
+                        _, songs = spotify_tracks(ln["kind"], ln["id"])
                 except Exception as e:
                     log(f"spotify sync: {ln.get('name')}: {e}")
                     continue
@@ -8276,6 +9100,105 @@ class App:
         self.task(work, done, fail=lambda m: self.auth_failed(m, "sync Spotify playlists") if self.is_auth_error(m)
                   else (self.toast(f"Spotify sync failed: {m}", 6000) if manual else log(f"spotify sync failed: {m}")))
 
+    def spotify_signin(self):
+        self.toast("Sign in to Spotify in the window that opened…", 6000)
+
+        def work():
+            r = run_signin("spotify")
+            if not r.get("token"):
+                raise RuntimeError("closed")
+            self.spotify.set_token(r["token"], r.get("expires") or time.time() + 2400)
+            return True
+
+        def done(_):
+            self._refresh_spotify_acct()
+            self.toast(f"Spotify connected ({self.spotify.name}). Pick playlists to bring over.", 6000)
+            self.import_my_spotify()
+
+        def fail(m):
+            if m != "closed":
+                self.toast(f"Spotify sign-in didn't work: {m}", 8000)
+        self.task(work, done, fail)
+
+    def spotify_signout(self):
+        self.spotify.sign_out()
+        self._refresh_spotify_acct()
+        self.toast("Signed out of Spotify")
+
+    def import_my_spotify(self, x=None, y=None):
+        """Pick one of your own Spotify playlists (private ones and Liked Songs too) to bring over."""
+        if not self.spotify.signed_in:
+            self.spotify_signin()
+            return
+        self.toast("Loading your Spotify playlists…", 4000)
+        if x is None:
+            try:
+                x, y = self.root.winfo_pointerx(), self.root.winfo_pointery()
+            except tk.TclError:
+                x, y = 300, 300
+
+        def done(pls):
+            linked = {(ln.get("kind"), ln.get("id")) for ln in (self.s.get("spotify_links") or {}).values()}
+            entries = []
+            for p in pls[:40]:
+                n = f"   ({p['count']})" if p.get("count") else ""
+                mark = "✓ " if (p["kind"], p["id"]) in linked else ""
+                entries.append((mark + short(p["name"], 40) + n, lambda p=p: self._import_my(p)))
+            self.toast("", 1)
+            self.popup_menu(entries or [("No playlists found", lambda: None)], x, y)
+        self.task(self.spotify.playlists, done,
+                  fail=lambda m: self.toast(f"Couldn't load your Spotify playlists: {m}", 8000))
+
+    def _import_my(self, p):
+        kind, sid = p["kind"], p["id"]
+        self.toast(f"Reading “{short(p['name'], 30)}” from Spotify…", 8000)
+
+        def progress(n, total):
+            self.ui.put(("call", lambda: self.toast(f"Finding the songs on YouTube Music… {n}/{total}", 8000)))
+
+        def work():
+            name, songs = self.spotify.tracks(kind, sid)
+            if not songs:
+                raise RuntimeError("that playlist is empty")
+            return name, songs, self._match_all(songs, progress)
+
+        def done(r):
+            name, songs, found = r
+            tracks = [t for t in found if t]
+            if not tracks:
+                self.toast("Couldn't find those songs on YouTube Music", 6000)
+                return
+            missed = len(songs) - len(tracks)
+            note = f" ({missed} not found)" if missed else ""
+            if self.authed and not getattr(self, "auth_expired", False):
+                self._spotify_to_playlist(kind, sid, name, songs, found, note)
+            else:
+                self.queue = tracks
+                self.play_index(0)
+                self.toast(f"Playing “{short(name, 30)}” from Spotify: {len(tracks)} songs{note}. Sign in to "
+                           "YouTube Music (Settings) to keep it as a synced playlist", 9000)
+        self.task(work, done, fail=lambda m: self.toast(f"Couldn't import from Spotify: {m}", 8000))
+
+    def _refresh_spotify_acct(self):
+        box = getattr(self, "sp_acct", None)
+        if not box:
+            return
+        try:
+            for w in box.winfo_children():
+                w.destroy()
+            if self.spotify.signed_in:
+                self.pill(box, "Sign out", self.spotify_signout).pack(side="right")
+                self.pill(box, "Import my playlists…", lambda: self.import_my_spotify(), primary=True,
+                          icon="link").pack(side="right", padx=(0, 8))
+                text = f"Signed in as {self.spotify.name}. Private playlists and Liked Songs can come over too."
+            else:
+                self.pill(box, "Sign in with Spotify", self.spotify_signin, primary=True, icon="account").pack(
+                    side="right")
+                text = "Sign in to bring over your own playlists, private ones and Liked Songs included."
+            self._sp_acct_desc.configure(text=text)
+        except tk.TclError:
+            pass
+
     def unlink_spotify(self, pid):
         (self.s.get("spotify_links") or {}).pop(pid, None)
         self.save_settings()
@@ -8297,7 +9220,7 @@ class App:
                 row = ctk.CTkFrame(box, fg_color="transparent")
                 row.pack(fill="x", pady=2)
                 when = time.strftime("%d %b %H:%M", time.localtime(ln.get("synced") or 0))
-                ctk.CTkLabel(row, text=f"♫  {short(ln.get('name'), 40)}", font=self.f_bold, text_color=T["fg"],
+                ctk.CTkLabel(row, text=short(ln.get('name'), 40), font=self.f_bold, text_color=T["fg"],
                              anchor="w").pack(side="left")
                 ctk.CTkLabel(row, text=f"   {len(ln.get('known') or [])} songs · synced {when}", font=self.f_small,
                              text_color=T["dim"], anchor="w").pack(side="left")
@@ -8431,6 +9354,7 @@ class App:
         self.seek_hold = time.time() + 0.6
         if self.demo_pos is not None:
             self.demo_pos = (float(sec), time.time())
+        self._lt_acted()
 
     def _lyr_visible(self):
         win_ok = self.root.state() not in ("withdrawn", "iconic")
@@ -8565,16 +9489,14 @@ class App:
         self.task(work, done, fail)
 
     def next(self, auto=False):
-        if getattr(self, "lt_guest", False):
-            if not auto:
-                self._lt_guest_action("ctl", do="next")
-            return   # a guest's player follows the host; it never moves on by itself
+        if auto and self._lt_follower():
+            return   # in a room, only the player everyone follows moves on by itself
         if not self.queue:
             return
         if auto and self.sleep_eos:
             self.sleep_eos = False
             self._sync_sleep_btn()
-            self.toast("Sleep timer: stopped after the song. Good night ☾", 6000)
+            self.toast("Sleep timer: stopped after the song. Good night", 6000)
             return
         rep = self.s["repeat"]
         if auto and rep == "one":
@@ -8594,16 +9516,12 @@ class App:
             self.engine.send("stop")
 
     def prev(self):
-        if self._lt_guest_action("ctl", do="prev"):
-            return
         if self.pos > 3 or self.index <= 0:
-            self.engine.send("seek", 0)
+            self.seek_to(0)
         else:
             self.play_index(self.index - 1)
 
     def toggle(self):
-        if self._lt_guest_action("ctl", do="toggle"):
-            return
         if self.index < 0:
             if self.queue:
                 self.play_index(0)
@@ -8611,7 +9529,9 @@ class App:
         if self.idle and self._play_icon == "play":  # stopped (e.g. by the sleep timer) -> start again
             self.play_index(self.index)
             return
+        was = self._play_icon == "pause"
         self.engine.send("toggle")
+        self._lt_acted(paused=was)
 
     def start_radio(self, item):
         self.toast("Starting radio from " + short(item.get("title"), 40) + "…")
@@ -8671,7 +9591,7 @@ class App:
             self.engine.send("toggle")
         self.root.after(800, lambda: self.engine.send("volume", self.s["volume"]))
         self._fading = False
-        self.toast("Sleep timer: music paused. Good night ☾", 6000)
+        self.toast("Sleep timer: music paused. Good night", 6000)
 
     # ------------------------------------------------ chill mode
     def toggle_chill(self, auto=False):
@@ -8898,6 +9818,24 @@ class App:
         self._update_anim()
         self._update_lyr()
 
+    def toggle_taskbar(self):
+        if self.taskbar:
+            self.taskbar.destroy()
+            self.taskbar = None
+            self.s["taskbar_on"] = False
+        else:
+            try:
+                self.taskbar = TaskbarPlayer(self)
+                self.s["taskbar_on"] = True
+            except Exception:
+                log("taskbar player failed\n" + traceback.format_exc())
+                self.taskbar = None
+        try:
+            self.sw_taskbar.select() if self.taskbar else self.sw_taskbar.deselect()
+        except (AttributeError, tk.TclError):
+            pass
+        self.save_settings()
+
     def set_overlay_size(self, name):
         if name not in OVERLAY_SIZES:
             return
@@ -8970,7 +9908,8 @@ class App:
         if cur:
             entries += [(("Pause" if self.playing else "Play"), self.toggle), ("Next", self.next),
                         ("Previous", self.prev), ("-", None)]
-        entries += [("Overlay", self.toggle_overlay), ("Chill mode", self.toggle_chill), ("-", None),
+        entries += [("Overlay", self.toggle_overlay), ("Taskbar player", self.toggle_taskbar),
+                    ("Chill mode", self.toggle_chill), ("-", None),
                     ("Quit", self.quit)]
         PopMenu(self, entries, x, y - 4)
         m = PopMenu.current
@@ -9128,7 +10067,7 @@ class App:
             self.update_ready = path
             self._refresh_update_ui()
             log(f"update {n} downloaded")
-            self.toast(f"✨ Audex {version_name(n)} is ready  ·  click to restart now, or it installs when you quit",
+            self.toast(f"Audex {version_name(n)} is ready  ·  click to restart now, or it installs when you quit",
                        15000, action=lambda: self.apply_update(restart=True))
 
         def fail(m):
@@ -9191,6 +10130,8 @@ class App:
             self.chill.destroy()
         if self.overlay:
             self.overlay.destroy()
+        if self.taskbar:
+            self.taskbar.destroy()
         try:
             self.engine.send("quit")
             self.engine.join(timeout=3)
@@ -9256,7 +10197,7 @@ class App:
     # ------------------------------------------------ crossfade
     def _cf_next_index(self):
         """Which song plays after this one, or None if that isn't known yet / shouldn't crossfade."""
-        if not self.queue or self.s["repeat"] == "one" or self.sleep_eos or getattr(self, "lt_guest", False):
+        if not self.queue or self.s["repeat"] == "one" or self.sleep_eos or self._lt_follower():
             return None
         if self.s["shuffle"] and len(self.queue) > 1:
             return self._upcoming()[0]
@@ -9381,10 +10322,10 @@ class App:
         self._karaoke_check(s)
         if getattr(self, "lt", None):
             try:
-                if self.lt_host:
-                    self.root.after(50, self._lt_broadcast)
-                else:
+                if self._lt_follower():
                     self._lt_follow(s)
+                else:
+                    self.root.after(50, self._lt_broadcast)
             except Exception:
                 log("together error\n" + traceback.format_exc())
         self.pos = s["pos"] or 0
@@ -9418,17 +10359,19 @@ class App:
         self._set_play_icon("pause" if self.playing or s["loading"] else "play")
         if self.overlay:
             self.overlay.set_progress(self.pos, self.dur)
+        if self.taskbar:
+            self.taskbar.set_progress(self.pos, self.dur)
 
 
 # ---------------------------------------------------------------- startup helpers
 DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_preset": "Flat", "saved": [],
             "eq_bass": 0.0, "eq_treble": 0.0, "eq_preamp": 0.0, "eq_width": 1.0, "eq_leveler": False,
-            "eq_crossfeed": False, "eq_custom": {}, "theme": "Neon", "visualizer": True,
+            "eq_crossfeed": False, "eq_custom": {}, "theme": "Graphite", "visualizer": True,
             "overlay_on": False, "overlay_alpha": 0.94, "overlay_pos": None, "start_page": "home",
             "overlay_lyrics": True, "history": [], "chill_view": "cover", "chill_idle": 0,
             "awake_playing": False, "clock_24h": True, "notify_track": False, "sidebar_small": False, "layout": "Classic",
             "panel_on": False, "lyr_offsets": {}, "overlay_size": "Medium", "overlay_w": None,
-            "overlay_h": None,
+            "overlay_h": None, "taskbar_on": False, "taskbar_side": "right",
             "discord_rpc": True, "discord_app_id": "", "download_dir": None, "crossfade": 6, "karaoke": False, "auto_update": True,
             "shuffle": False, "repeat": "off", "autoplay": True, "close_to_tray": True, "tray_notified": False,
             "geometry": None}
@@ -9436,8 +10379,8 @@ DEFAULTS = {"volume": 70, "eq_enabled": False, "eq_gains": [0.0] * 10, "eq_prese
 
 def apply_theme_globals(name):
     T.clear()
-    T.update(THEMES.get(name, THEMES["Neon"]))
-    T["name"] = name if name in THEMES else "Neon"
+    T.update(THEMES.get(name, THEMES["Graphite"]))
+    T["name"] = name if name in THEMES else "Graphite"
     if T.get("light"):
         T["shell"] = mix(T["bg"], "#c3c9d4", .45)
     else:
@@ -9483,8 +10426,11 @@ def load_settings():
         s["start_page"] = "home"
     if s.get("repeat") not in ("off", "all", "one"):
         s["repeat"] = "off"
+    if not s.get("design_v2"):   # the cleaner design: everyone starts on it once (the old themes stay)
+        s["design_v2"] = True
+        s["theme"] = "Graphite"
     if s.get("theme") not in THEMES:
-        s["theme"] = "Neon"
+        s["theme"] = "Graphite"
     if s.get("eq_preset") not in list(EQ_PRESETS) + list(s["eq_custom"]) + ["Custom"]:
         s["eq_preset"] = "Custom"
     try:
@@ -9800,6 +10746,16 @@ def selftest():
         log(f"update check: HTTP {r.status_code} {r.text.strip()[:20]!r} (this build {BUILD})")
     except Exception as e:
         log(f"update check: FAIL {e!r}")
+    if IS_WIN:
+        try:   # the Google / Spotify sign-in windows need the bundled browser component
+            import importlib
+            import webview
+            importlib.import_module("clr")
+            importlib.import_module("webview.platforms.edgechromium")
+            log(f"sign-in windows: OK (pywebview {getattr(webview, '__version__', '?')})")
+        except Exception:
+            ok = False
+            log("sign-in windows: FAIL\n" + traceback.format_exc())
     log(f"selftest: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
@@ -9811,7 +10767,7 @@ def screenshot_tour(outdir):
     os.makedirs(outdir, exist_ok=True)
     s = load_settings()
     s["geometry"] = "1012x704+4+4"   # the build machine's screen is 1024x768 with a taskbar at the bottom
-    s["theme"] = "Neon"
+    s["theme"] = "Graphite"
     root = make_root(s["theme"])
     app = App(root, s)
     app.demo_viz = True
@@ -9936,7 +10892,7 @@ def screenshot_tour(outdir):
         (100, lambda: app.show("library")),
         (2500, lambda: shot("flow-synthwave")),
         (100, lambda: app.set_layout("Classic")),
-        (100, lambda: (app.apply_preset("Flat"), app.apply_theme("Neon"))),
+        (100, lambda: (app.apply_preset("Flat"), app.apply_theme("Graphite"))),
         (100, app.toggle_overlay),
         (100, lambda: log("handles after tour: " + gui_handles())),
         (500, app.quit),
@@ -9962,6 +10918,9 @@ def screenshot_tour(outdir):
 
 # ---------------------------------------------------------------- main
 def main():
+    if "--signin" in sys.argv:   # a sign-in window, started by the running Audex
+        i = sys.argv.index("--signin")
+        sys.exit(signin_main(sys.argv[i + 1:]))
     try:
         open(LOG_FILE, "w").close()
     except OSError:

@@ -27,7 +27,7 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 - 🌙 **Chill mode**: a full-screen view with a clock, big cover art or sliding lyrics (F11).
 - 🪟 **Overlay**: an always-on-top mini player for games and work. Four sizes, and you can drag it to any width or thinness.
 - 🎛️ **Studio EQ**: 10 bands, bass and treble, presets and your own saved curves.
-- 🎨 **24 themes**, from Neon and OLED to Sakura and Paper.
+- 🎨 **28 themes**: the calm Graphite default, Slate, Charcoal and Daylight, plus Neon, OLED, Sakura, Paper and more.
 - ❤️ **Your account** (optional): your playlists and Liked songs; **make playlists, add or remove songs** and save your queue as a playlist, and it all shows up on YouTube Music. The ♥ button syncs too.
 - ⬇️ **Download as MP3**: one click saves a song (or a whole playlist / album) to your PC as an MP3 with title, artist and cover art, straight into Downloads\Audex.
 - 🎚️ **Crossfade**: songs blend into each other like a DJ mix (3 to 15 seconds, or off).
@@ -92,6 +92,16 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 
 <details>
 <summary><b>What's new</b> (newest first)</summary>
+
+### 10 December 2026
+- **Cleaner design**: a calmer, more professional look. The new default theme *Graphite* uses neutral greys and one accent colour, with no glows or gradients. *Slate*, *Charcoal* and *Daylight* are new too. Headings use the system font, and labels use normal capitalisation. Your old themes are still in Settings → Look.
+- **Sign in with Google**: Google's own sign-in page opens in a window. Sign in as you would in a browser and Audex connects your YouTube Music account; you no longer need to copy anything from developer tools (the old way is still there as a fallback).
+- **Sign in with Spotify**: the same for Spotify (Settings → Spotify sync). Pick any of your own playlists, private ones and *Liked Songs* included, and they come over as synced YouTube Music playlists.
+- **Listen together, shared control**: everyone in a session can now pick songs, skip, pause, seek and change the queue. It happens on your own player straight away and everyone else follows within a moment; it no longer waits for the host. Syncing is tighter too (within about a second, and it allows for differences in your PCs' clocks).
+- **Taskbar player**: a slim player on the Windows taskbar, next to the clock (Settings → Overlay & visuals, or the tray menu). It shows the cover and the song, with previous / play / next buttons. Click it to open Audex, scroll over it for volume, or right-click to move it to the left side. It hides itself while a game or video is fullscreen.
+- **Resize the overlay from any side**: drag any edge or corner, not just the right and bottom.
+- **Smoother**: looking up a song no longer freezes the window for up to a second (yt-dlp was testing every link against ~1,900 sites).
+- **Fixes**: you can type in the *Together* name and code boxes straight away (before, the first box needed a click); Windows' volume mixer now shows *Audex* instead of a long internal name.
 
 ### 9 December 2026: Audex
 - **YTM Lite is now Audex**, with a new logo. Your settings, sign-in, library and history move over by themselves the first time you start it.

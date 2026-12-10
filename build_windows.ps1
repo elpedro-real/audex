@@ -135,7 +135,8 @@ Set-Content -NoNewline -Encoding ASCII ".pack\build.txt" "$n"
     --name "Audex" --onefile --windowed --noconfirm --clean `
     --icon icon.ico --noupx --version-file ".pack\version.txt" --splash splash.png `
     --add-data "$toolsZip;." --add-data ".pack\build.txt;." `
-    --collect-data ytmusicapi --collect-data customtkinter `
+    --collect-data ytmusicapi --collect-data customtkinter --collect-all webview `
+    --hidden-import clr --hidden-import webview.platforms.edgechromium --hidden-import webview.platforms.winforms `
     --hidden-import pystray._win32 --hidden-import PIL.ImageGrab --hidden-import yt_dlp `
     --exclude-module numpy --exclude-module pandas --exclude-module matplotlib `
     --exclude-module unittest --exclude-module pydoc
