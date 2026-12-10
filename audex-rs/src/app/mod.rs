@@ -5,6 +5,7 @@ mod account;
 mod chill;
 mod crossfade;
 mod downloads;
+mod update;
 mod overlay;
 mod settings;
 mod stubs;
@@ -224,6 +225,8 @@ pub(crate) struct Extra {
     pub cf: crossfade::Cf,
     pub dl: Option<downloads::Downloader>,
     pub dl_cur: String,
+    pub next_update_check: f64,
+    pub upd_busy: bool,
     pub toast_open: Option<std::path::PathBuf>,
     pub tb: overlay::Tb,
     pub ppp: f32,
@@ -434,6 +437,7 @@ impl App {
             app.toggle_chill();
         }
         app.check_sign_in();
+        update::update_bundled_ytdlp();
         app.x.ov.on = app.s.bool("overlay_on");
         app.x.tb.on = app.s.bool("taskbar_on");
         app.update_viz();
@@ -493,6 +497,7 @@ impl App {
         }
         self.handle_events();
         self.tb_tick();
+        self.update_tick();
         let playing = !self.paused && !self.idle;
         win::set_state(playing, self.current().is_some());
         // keep the PC awake while playing (if asked) or in Chill mode
@@ -524,6 +529,7 @@ impl App {
         self.flush_play();
         self.save();
         self.cf_stop();
+        self.install_update(); // a downloaded update installs on the way out
         self.send(Cmd::Quit);
         win::keep_awake(false);
         win::remove();

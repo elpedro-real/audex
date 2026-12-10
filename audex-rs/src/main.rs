@@ -61,10 +61,28 @@ fn main() {
         let _ = std::fs::create_dir_all(&*core::DATA_DIR);
         std::process::exit(selftest());
     }
-    let listener = match core::single_instance() {
-        Some(l) => Some(l),
-        None => return, // already running: it was asked to come forward
-    };
+    let mut listener = None;
+    if args.iter().any(|a| a == "--after-update") {
+        // the old copy is still closing: wait for it to let go of the single-instance port
+        for _ in 0..50 {
+            if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", core::INSTANCE_PORT)) {
+                listener = Some(l);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    if listener.is_none() {
+        listener = match core::single_instance() {
+            Some(l) => Some(l),
+            None => return, // already running: it was asked to come forward
+        };
+    }
+    if core::build_number() > 0 {
+        if let Ok(cur) = std::env::current_exe() {
+            let _ = std::fs::remove_file(cur.with_extension("exe.old"));
+        }
+    }
     let _ = std::fs::create_dir_all(&*core::DATA_DIR);
     core::log(format!("---- Audex {} (Rust) starting", core::version_name(core::build_number())));
     std::panic::set_hook(Box::new(|info| {

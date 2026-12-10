@@ -17,7 +17,4 @@ impl App {
     pub(super) fn together_on(&self) -> bool { false }
     pub(super) fn together_menu(&mut self) {}
     pub(super) fn rpc_setup(&mut self) {}
-    pub(super) fn update_text(&self) -> String { String::new() }
-    pub(super) fn apply_update(&mut self) {}
-    pub(super) fn check_update(&mut self, _manual: bool) {}
 }
