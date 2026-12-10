@@ -45,6 +45,11 @@ mod imp {
         playing: bool,
         has_track: bool,
         awake: bool,
+        /// for the tray menu: the song, and which of overlay / taskbar player / Chill mode are on
+        song: String,
+        on: [bool; 3],
+        /// the menus' theme last applied (follows Windows' light / dark setting)
+        dark: Option<bool>,
     }
 
     static CB: OnceCell<Box<dyn Fn(Cmd) + Send + Sync>> = OnceCell::new();
@@ -96,24 +101,39 @@ mod imp {
             let s = SHARED.lock();
             (s.playing, s.has_track)
         };
-        let m = CreatePopupMenu();
-        let add = |id: usize, text: &str| {
-            let w = wide(text);
-            AppendMenuW(m, MF_STRING, id, w.as_ptr());
+        let (song, on) = {
+            let s = SHARED.lock();
+            (s.song.clone(), s.on)
         };
-        add(1, "Show Audex");
-        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        if has {
-            add(2, if playing { "Pause" } else { "Play" });
-            add(3, "Next");
-            add(4, "Previous");
+        menu_theme();
+        let m = CreatePopupMenu();
+        let add = |id: usize, text: &str, flags: u32| {
+            let w = wide(text);
+            AppendMenuW(m, MF_STRING | flags, id, w.as_ptr());
+        };
+        let sep = || {
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+        };
+        if has && !song.is_empty() {
+            // what's playing, as a heading (greyed: not something to click)
+            let mut t: String = song.chars().take(44).collect();
+            if song.chars().count() > 44 {
+                t.push('…');
+            }
+            add(0, &t, MF_GRAYED);
+            sep();
+            add(2, if playing { "Pause" } else { "Play" }, 0);
+            add(3, "Next", 0);
+            add(4, "Previous", 0);
+            sep();
         }
-        add(5, "Overlay");
-        add(6, "Taskbar player");
-        add(7, "Chill mode");
-        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        add(8, "Quit");
+        let tick = |b: bool| if b { MF_CHECKED } else { 0 };
+        add(5, "Overlay", tick(on[0]));
+        add(6, "Taskbar player", tick(on[1]));
+        add(7, "Chill mode", tick(on[2]));
+        sep();
+        add(1, "Open Audex", 0);
+        add(8, "Quit Audex", 0);
         SetMenuDefaultItem(m, 1, 0);
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -135,10 +155,41 @@ mod imp {
         fire(c);
     }
 
+    /// Menus in Windows' own light or dark look, whichever Windows is set to (the taskbar's setting).
+    unsafe fn menu_theme() {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut v: u32 = 0;
+        let mut n: u32 = 4;
+        let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let name = wide("SystemUsesLightTheme");
+        let light = RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(),
+                                 &mut v as *mut u32 as _, &mut n) == 0 && v != 0;
+        let dark = !light;
+        if SHARED.lock().dark == Some(dark) {
+            return;
+        }
+        SHARED.lock().dark = Some(dark);
+        // uxtheme's SetPreferredAppMode (#135) and FlushMenuThemes (#136): how Explorer gets its dark menus
+        let ux = LoadLibraryW(wide("uxtheme.dll").as_ptr());
+        if ux.is_null() {
+            return;
+        }
+        if let Some(f) = GetProcAddress(ux, 135 as *const u8) {
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set(if dark { 2 } else { 3 }); // force dark / force light
+        }
+        if let Some(f) = GetProcAddress(ux, 136 as *const u8) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
+            flush();
+        }
+    }
+
     unsafe fn popup_now(h: HWND) {
         let Some((items, checked, cb)) = SHARED.lock().popup.take() else {
             return;
         };
+        menu_theme();
         let m = CreatePopupMenu();
         for (i, t) in items.iter().enumerate() {
             if t == "-" {
@@ -151,7 +202,9 @@ mod imp {
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         SetForegroundWindow(h);
-        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, std::ptr::null());
+        // open upwards from the bottom of the screen (the taskbar player), downwards elsewhere
+        let up = pt.y > GetSystemMetrics(SM_CYSCREEN) * 2 / 3;
+        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | if up { TPM_BOTTOMALIGN } else { 0 }, pt.x, pt.y, 0, h, std::ptr::null());
         PostMessageW(h, WM_NULL, 0, 0);
         DestroyMenu(m);
         if id > 0 {
@@ -295,6 +348,15 @@ mod imp {
         let mut s = SHARED.lock();
         s.playing = playing;
         s.has_track = has_track;
+    }
+
+    /// What the tray menu shows: the song, and whether the overlay / taskbar player / Chill mode are on.
+    pub fn set_menu(song: &str, on: [bool; 3]) {
+        let mut s = SHARED.lock();
+        if s.song != song {
+            s.song = song.to_string();
+        }
+        s.on = on;
     }
 
     pub fn keep_awake(on: bool) {
@@ -597,6 +659,7 @@ mod imp {
     pub fn notify(_t: &str, _x: &str) {}
     pub fn tooltip(_t: &str) {}
     pub fn set_state(_p: bool, _h: bool) {}
+    pub fn set_menu(_s: &str, _o: [bool; 3]) {}
     pub fn keep_awake(_on: bool) {}
     pub fn remove() {}
     pub fn idle_seconds() -> f64 {

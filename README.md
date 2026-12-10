@@ -94,6 +94,7 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 <summary><b>What's new</b> (newest first)</summary>
 
 ### 10 December 2026
+- **Cleaner menus**: the tray menu and the taskbar player's right-click menu now follow Windows' dark or light mode, instead of always being light. The tray menu shows the song that's playing, ticks the overlay, taskbar player and Chill mode when they're on, and keeps *Open Audex* and *Quit Audex* together at the bottom. The taskbar player's menu opens upwards, clear of the player.
 - **Update button**: when a new version has downloaded, a **Restart to update** button appears at the top of Audex. One click and Audex restarts into the new version. If you don't click it, the update still installs when you quit.
 - **Clean taskbar player corners**: on Windows 11 the taskbar player and the overlay now get Windows' own smooth rounded corners with a thin matching border, so there's no black around them any more.
 - **Fixed: overlay broke when resized small**: dragging the overlay's edge could make it smaller than its contents, which then overlapped and got cut off, with the app behind showing through. It now stops at its smallest size that fits everything, and while you resize it never shows what's behind it.

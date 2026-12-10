@@ -554,6 +554,8 @@ impl App {
         }
         let playing = !self.paused && !self.idle;
         win::set_state(playing, self.current().is_some());
+        let song = self.current().map(|t| if t.artist.is_empty() { t.title.clone() } else { format!("{}  ·  {}", t.title, t.artist) }).unwrap_or_default();
+        win::set_menu(&song, [self.x.ov.on, self.x.tb.on, self.chill]);
         // keep the PC awake while playing (if asked) or in Chill mode
         let want = self.chill || (playing && (self.s.bool("awake_playing") || self.s.i64("chill_idle") > 0));
         if want != self.awake {
