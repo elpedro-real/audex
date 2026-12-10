@@ -1,8 +1,0 @@
-__pycache__/
-.build-venv/
-build/
-dist/
-*.spec
-YTM-Lite-Windows.zip
-.tools/
-.pack/

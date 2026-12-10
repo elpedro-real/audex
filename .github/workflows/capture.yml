@@ -1,0 +1,26 @@
+name: capture
+on:
+  push:
+    branches: [fixtures-capture]
+permissions:
+  contents: write
+jobs:
+  capture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ytmusicapi
+      - run: python capture.py
+      - name: Save to the fixtures branch
+        shell: bash
+        run: |
+          git config user.name "elpedro-real"
+          git config user.email "244864481+elpedro-real@users.noreply.github.com"
+          git checkout --orphan fixtures
+          git rm -rq --cached .
+          git add fixtures
+          git commit -qm "InnerTube test data"
+          git push -f origin fixtures
