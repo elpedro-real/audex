@@ -1,4 +1,4 @@
-// The colour themes (same names and colours as the Python build).
+// The colour themes (same names and colours as older Audex versions, so saved choices carry over).
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {

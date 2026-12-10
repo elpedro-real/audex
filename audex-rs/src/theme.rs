@@ -8,13 +8,13 @@ pub fn c(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// Blend colour a towards b by t (0..1), like the Python build's mix().
+/// Blend colour a towards b by t (0..1).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// The theme as egui colours, plus the derived ones the Python build computed.
+/// The theme as egui colours, plus the derived ones.
 #[derive(Clone, Copy)]
 pub struct Pal {
     pub name: &'static str,

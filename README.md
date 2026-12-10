@@ -94,6 +94,7 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 <summary><b>What's new</b> (newest first)</summary>
 
 ### 10 December 2026
+- **Audex is now all Rust**: Audex.exe is now the Rust version, so it starts almost instantly, uses a fraction of the memory and never freezes while it loads. The old Python version is gone. Your copy updates to it by itself and keeps your settings, library, history and sign-in. The separate *Audex-Rust-preview.exe* download is gone too, since Audex.exe is the same thing now.
 - **Smoother and snappier**: switching pages no longer leaves smeared bits of the last page behind. Closing Audex hides it at once and it's gone in a blink, and mpv now always closes with it instead of hanging around in the background.
 - **Taskbar player fits properly**: it now finds where your taskbar icons and widgets are and sits in the free space beside them, so it no longer covers your apps on a centred Windows 11 taskbar. Its rounded corners no longer show black edges, and neither do the overlay's.
 - **No more Audex.exe.old**: updating no longer leaves an *Audex.exe.old* file next to Audex. The old copy goes into Audex's own data folder and is deleted on the next start.
@@ -169,16 +170,16 @@ Native app, not a browser tab: lyrics with karaoke, crossfade, listen together w
 
 ### Run from source (any OS)
 
-You need Python 3.9+ and mpv (`brew install mpv` / `sudo apt install mpv python3-tk`). Then:
+You need Rust (https://rustup.rs), plus mpv and yt-dlp (`brew install mpv yt-dlp` / `sudo apt install mpv yt-dlp`). Then:
 
 ```
-pip install -r requirements.txt
-python audex.py
+cd audex-rs
+cargo run --release
 ```
 
 ### How the exe is built
 
-Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It packs mpv and yt-dlp into one `Audex.exe` with PyInstaller, runs a self-test and a screenshot tour of the real UI, and publishes the exe as the `latest` release. To build it yourself on Windows, install Python, then double-click `build_windows.bat`.
+Every push to `main` runs `.github/workflows/build.yml` on a Windows machine. It builds Audex (written in Rust) with mpv and yt-dlp packed into one `Audex.exe`, runs a self-test and publishes the exe as the `latest` release. To build it yourself on Windows, install Rust, then double-click `build_windows.bat`.
 
 ### Troubleshooting
 

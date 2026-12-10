@@ -1,6 +1,6 @@
 //! Listen together: everyone in a room hears the same song at the same moment.
 //! Messages are small JSON objects passed through the ntfy.sh relay under a topic made from the
-//! room code, exactly like the Python app, so both versions can share a room.
+//! room code, so older Audex versions can join the same room.
 use super::{App, Dialog};
 use crate::core;
 use crate::mpv::{Cmd, Status};
@@ -662,25 +662,5 @@ mod tests {
         assert_eq!(m["t"], "hello");
         assert_eq!(m["from"].as_str(), Some(a.me.as_str()));
         a.close();
-    }
-}
-
-#[cfg(test)]
-mod python {
-    use super::*;
-    /// The Python app's own Room class and ours share a room both ways.
-    #[test]
-    fn with_python() {
-        let Ok(code) = std::env::var("AUDEX_LT_CODE") else { return };
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let r = Room::new(&code, move |m| { let _ = tx.send(m); }, |_| {});
-        std::thread::sleep(Duration::from_secs(3));
-        r.send(json!({"t": "hello", "name": "RustUser", "host": false}));
-        let m = rx.recv_timeout(Duration::from_secs(25)).expect("state from python");
-        eprintln!("RUST GOT {m}");
-        assert_eq!(m["t"], "state");
-        assert_eq!(Item::from_value(&m["track"]).unwrap().id, "abc");
-        std::thread::sleep(Duration::from_secs(4)); // let ours go out
-        r.close();
     }
 }

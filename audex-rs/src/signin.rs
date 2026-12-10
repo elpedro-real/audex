@@ -1,6 +1,6 @@
 //! Google's / Spotify's own sign-in page in a window, run as a helper process (`audex --signin kind out [--hidden]`):
 //! sign in like in a browser; the window writes what Audex needs to `out` and closes.
-//! The browser profile is the same folder the Python build used, so you stay signed in between them.
+//! The browser profile is the same folder older versions used, so you stay signed in after updating.
 
 use crate::core;
 use serde_json::{json, Map, Value};

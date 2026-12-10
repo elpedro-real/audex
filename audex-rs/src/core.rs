@@ -1,6 +1,6 @@
 //! Paths, logging, settings and other small things every part of Audex uses.
-//! Everything lives in the same folder as the Python version used (settings, sign-in, history, plays), so the
-//! Rust build picks up exactly where the old one left off.
+//! Everything lives in the same folder older Audex versions used (settings, sign-in, history, plays), so an
+//! update picks up exactly where the old version left off.
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -57,7 +57,7 @@ pub fn data(name: &str) -> PathBuf {
     DATA_DIR.join(name)
 }
 
-/// Where mpv.exe / yt-dlp.exe are unpacked (the same place the Python build used).
+/// Where mpv.exe / yt-dlp.exe are unpacked.
 pub static TOOLS_DIR: Lazy<PathBuf> = Lazy::new(|| {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| DATA_DIR.clone()).join(APP).join("bin")
@@ -195,7 +195,7 @@ fn defaults() -> Value {
         "close_to_tray": true, "tray_notified": false, "geometry": null})
 }
 
-/// The settings file, shared with the Python build: unknown keys are kept as they are.
+/// The settings file. Unknown keys are kept as they are.
 #[derive(Clone)]
 pub struct Settings {
     pub v: Map<String, Value>,

@@ -1,5 +1,5 @@
 #![recursion_limit = "256"]
-#![allow(dead_code)] // parts of the Python app not yet wired into the Rust window (overlay, Together, …) live here already
+#![allow(dead_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
 mod core;

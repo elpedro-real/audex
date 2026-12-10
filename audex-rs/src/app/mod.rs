@@ -2624,7 +2624,7 @@ impl App {
 
 }
 
-/// Segoe UI on Windows (like the Python build); the icon font for both weights; a filled set for the play button.
+/// Segoe UI on Windows; the icon font for both weights; a filled set for the play button.
 fn egui_extras_fonts(ctx: &egui::Context) {
     let mut f = egui::FontDefinitions::default();
     let load = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok());

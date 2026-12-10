@@ -1,5 +1,5 @@
 //! YouTube Music, spoken to directly (the same "InnerTube" requests the website makes).
-//! Results become Audex items: {kind, id, title, artist, album, dur, thumb, aid, svid} like the Python build.
+//! Results become Audex items: {kind, id, title, artist, album, dur, thumb, aid, svid}.
 
 use crate::core::{self, log, BROWSER_UA};
 use once_cell::sync::Lazy;
@@ -376,7 +376,7 @@ impl Yt {
         Yt { auth: None, visitor: Mutex::new(Some(String::new())), replay: Some(Mutex::new(answers.into())) }
     }
 
-    /// Signed in with the saved login (browser.json, the same file the Python build wrote).
+    /// Signed in with the saved login (browser.json).
     pub fn signed_in() -> Option<Yt> {
         let txt = std::fs::read_to_string(core::data("browser.json")).ok()?;
         let v: Value = serde_json::from_str(&txt).ok()?;

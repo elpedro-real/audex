@@ -20,9 +20,9 @@ jobs:
         with:
           fetch-depth: 0   # full history: the commit count is the exe's version number
 
-      - uses: actions/setup-python@v5
+      - uses: Swatinem/rust-cache@v2
         with:
-          python-version: "3.12"
+          workspaces: audex-rs
 
       - name: Build Audex.exe (one file, mpv + yt-dlp inside)
         shell: pwsh
@@ -30,68 +30,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./build_windows.ps1 -CI
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: audex-rs
-
-      - name: Build the Rust preview (Audex-Rust-preview.exe)
-        shell: pwsh
-        run: |
-          $env:AUDEX_TOOLS_ZIP = "$PWD\dist\tools.zip"
-          $env:AUDEX_BUILD = (git rev-list --count HEAD)
-          cargo build --release --manifest-path audex-rs/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-          Copy-Item audex-rs\target\release\audex.exe dist\Audex-Rust-preview.exe
-          Remove-Item dist\tools.zip
-          "{0:N1} MB" -f ((Get-Item dist\Audex-Rust-preview.exe).Length / 1MB)
-
-      - name: Self-test the Rust preview
-        shell: pwsh
-        timeout-minutes: 5
-        run: |
-          $p = Start-Process dist\Audex-Rust-preview.exe -ArgumentList "--selftest" -PassThru -Wait
-          Get-Content "$env:APPDATA\Audex\audex.log" -ErrorAction SilentlyContinue | Select-Object -Last 8
-          if ($p.ExitCode -ne 0) { throw "Rust self-test failed (exit $($p.ExitCode))" }
-
       - name: Self-test the built exe
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $exe = "dist\Audex.exe"
-          $log = "$env:APPDATA\Audex\audex.log"
-          $p = Start-Process $exe -ArgumentList "--selftest" -PassThru -Wait
-          Write-Host "---- self-test log ----"; Get-Content $log -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
-
-      - name: Screenshot tour of the real UI
-        shell: pwsh
-        timeout-minutes: 5
-        run: |
-          $exe = "dist\Audex.exe"
-          Start-Process $exe -ArgumentList "--screenshots", "$PWD\screens" -Wait
-          Write-Host "---- tour log ----"; Get-Content "$env:APPDATA\Audex\audex.log" -ErrorAction SilentlyContinue
-          Get-ChildItem screens
+          $p = Start-Process dist\Audex.exe -ArgumentList "--selftest" -PassThru -Wait
+          Write-Host "---- self-test log ----"; Get-Content "$env:APPDATA\Audex\audex.log" -ErrorAction SilentlyContinue | Select-Object -Last 20
           Get-Process | Where-Object { $_.Name -in "mpv", "Audex" } | Stop-Process -Force -ErrorAction SilentlyContinue
-
-      - name: Publish screenshots to the 'screenshots' branch
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cd screens
-          git init -q -b screenshots
-          git add -A
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "UI screenshots for ${GITHUB_SHA::7}"
-          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" screenshots
+          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: Audex
-          path: |
-            dist/Audex.exe
-            dist/Audex-Rust-preview.exe
+          path: dist/Audex.exe
 
       - name: Publish "latest" release
         shell: bash
@@ -101,15 +53,15 @@ jobs:
           cp "dist/Audex.exe" Audex.exe
           n=$(git rev-list --count HEAD)
           echo "$n" > version.txt   # plain number: what installed copies compare against
-          v="v1.$((n - 59))"         # what people see (keep in step with VERSION_START in audex.py)
-          notes="Download **Audex.exe** and run it. It's one file, nothing else to install (the first start takes a few seconds longer). Audex $v, built from ${GITHUB_SHA::7}. **Audex-Rust-preview.exe** is the new Rust version, still being built: much faster and lighter, but not every feature is in yet. It uses the same settings, library and sign-in as Audex.exe."
+          v="v1.$((n - 59))"         # what people see (keep in step with VERSION_START in audex-rs/src/core.rs)
+          notes="Download **Audex.exe** and run it. It's one file, nothing else to install. Audex $v, built from ${GITHUB_SHA::7}."
           if gh release view latest >/dev/null 2>&1; then
             # update in place: there is never a moment without a release, and version.txt goes up last so
             # installed copies only see the new version once its exe is there
             gh release upload latest Audex.exe --clobber
-            gh release upload latest "dist/Audex-Rust-preview.exe" --clobber
             gh release upload latest version.txt --clobber
+            gh release delete-asset latest Audex-Rust-preview.exe -y 2>/dev/null || true
             gh release edit latest --title "Audex $v" --notes "$notes"
           else
-            gh release create latest Audex.exe dist/Audex-Rust-preview.exe version.txt --title "Audex $v" --notes "$notes" --target "$GITHUB_SHA"
+            gh release create latest Audex.exe version.txt --title "Audex $v" --notes "$notes" --target "$GITHUB_SHA"
           fi

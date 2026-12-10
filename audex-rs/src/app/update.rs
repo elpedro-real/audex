@@ -6,7 +6,7 @@ use super::App;
 use crate::core::{self, log, GITHUB_URL};
 use std::time::Duration;
 
-const ASSET: &str = "Audex-Rust-preview.exe";
+const ASSET: &str = "Audex.exe";
 
 fn frozen() -> bool {
     core::build_number() > 0
@@ -205,7 +205,7 @@ fn hide(p: &std::path::Path) {
     let _ = p;
 }
 
-/// Old copies left by an update (ours, or the old Python version's "Audex.exe.old" next to the exe).
+/// Old copies left by an update (ours, or an "Audex.exe.old" next to the exe from older versions).
 pub fn remove_leftovers() {
     let _ = std::fs::remove_file(core::data("update").join("old.exe"));
     if let Ok(cur) = std::env::current_exe() {

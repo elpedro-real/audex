@@ -1,4 +1,4 @@
-//! Time-synced lyrics: YouTube Music first, then LRCLIB (same rules as the Python build).
+//! Time-synced lyrics: YouTube Music first, then LRCLIB.
 
 use crate::core;
 use crate::ytm::{Item, Yt};

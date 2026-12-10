@@ -1,4 +1,4 @@
-//! Settings page: the same cards, rows and wording as the Python build.
+//! Settings page.
 
 use super::{body, bold, open_path, App};
 use crate::core;

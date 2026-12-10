@@ -86,7 +86,7 @@ pub fn is_auth_error(m: &str) -> bool {
     m.contains("401") || m.contains("unauthorized") || m.contains("unauthenticated") || m.contains("login_required")
 }
 
-/// The login file, in the format ytmusicapi writes (so the Python build reads it too).
+/// The login file, in the format ytmusicapi writes (so older sign-ins keep working).
 fn login_json(cookie: &str, authuser: &str) -> Value {
     json!({"user-agent": core::BROWSER_UA, "accept": "*/*", "accept-encoding": "gzip, deflate",
            "content-type": "application/json", "content-encoding": "gzip", "origin": "https://music.youtube.com",
