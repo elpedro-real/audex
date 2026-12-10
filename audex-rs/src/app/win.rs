@@ -442,6 +442,92 @@ mod imp {
         }
     }
 
+    /// Where the taskbar's own buttons are (Start, search, app icons…), as (left, right) of the middle
+    /// group, and where the free space on the left starts (after the Widgets button). Read with UI
+    /// Automation on a thread of its own, at most once a second, and only while someone asks.
+    pub fn taskbar_buttons() -> Option<(i32, i32, i32)> {
+        static ASKED: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
+        static LAST: Lazy<Mutex<Option<(i32, i32, i32)>>> = Lazy::new(|| Mutex::new(None));
+        static STARTED: OnceCell<()> = OnceCell::new();
+        *ASKED.lock() = crate::core::now();
+        STARTED.get_or_init(|| {
+            std::thread::Builder::new().name("taskbar-scan".into()).spawn(|| {
+                use windows::Win32::System::Com::*;
+                use windows::Win32::UI::Accessibility::*;
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return };
+                    loop {
+                        if crate::core::now() - *ASKED.lock() < 5.0 {
+                            *LAST.lock() = scan(&uia);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                    }
+                }
+            }).ok();
+        });
+        *LAST.lock()
+    }
+
+    unsafe fn scan(uia: &windows::Win32::UI::Accessibility::IUIAutomation) -> Option<(i32, i32, i32)> {
+        use windows::Win32::UI::Accessibility::*;
+        let cls = wide("Shell_TrayWnd");
+        let tb = FindWindowW(cls.as_ptr(), std::ptr::null());
+        if tb.is_null() {
+            return None;
+        }
+        let (l, _, r, _) = rect_of(tb as isize)?;
+        let tn = wide("TrayNotifyWnd");
+        let n = FindWindowExW(tb, std::ptr::null_mut(), tn.as_ptr(), std::ptr::null());
+        let tray_left = rect_of(n as isize).map(|x| x.0).filter(|x| *x > l && *x < r).unwrap_or(r);
+        let el = uia.ElementFromHandle(windows::Win32::Foundation::HWND(tb as *mut _)).ok()?;
+        let all = el.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition().ok()?).ok()?;
+        let (mut lo, mut hi, mut widgets_right) = (i32::MAX, i32::MIN, l);
+        for i in 0..all.Length().unwrap_or(0) {
+            let Ok(e) = all.GetElement(i) else { continue };
+            let ct = e.CurrentControlType().map(|c| c.0).unwrap_or(0);
+            // buttons, menu items, list items, split buttons
+            if ![50000, 50011, 50007, 50031].contains(&ct) || e.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(b) = e.CurrentBoundingRectangle() else { continue };
+            let w = b.right - b.left;
+            if w <= 0 || w > (r - l) / 3 || b.right > tray_left || b.left < l {
+                continue;
+            }
+            let id = e.CurrentAutomationId().map(|s| s.to_string()).unwrap_or_default();
+            if id == "WidgetsButton" && b.left < l + (r - l) / 4 {
+                widgets_right = widgets_right.max(b.right);
+                continue;
+            }
+            lo = lo.min(b.left);
+            hi = hi.max(b.right);
+        }
+        (lo <= hi).then_some((lo, hi, widgets_right))
+    }
+
+    /// Clip a window to a rounded rectangle (its corners would show black otherwise).
+    pub fn round_corners(hwnd: isize, radius: i32) {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+        static DONE: Lazy<Mutex<std::collections::HashMap<isize, (i32, i32, i32)>>> = Lazy::new(Default::default);
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let mut rc: RECT = std::mem::zeroed();
+            if GetClientRect(hwnd as HWND, &mut rc) == 0 {
+                return;
+            }
+            let key = (rc.right, rc.bottom, radius);
+            if DONE.lock().get(&hwnd) == Some(&key) || rc.right <= 0 {
+                return;
+            }
+            DONE.lock().insert(hwnd, key);
+            let rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
+            SetWindowRgn(hwnd as HWND, rgn, 1); // the window owns the region from here on
+        }
+    }
+
     /// A game or video is fullscreen: the taskbar is hidden, so the taskbar player hides too.
     pub fn fullscreen_app_in_front() -> bool {
         use windows_sys::Win32::Graphics::Gdi::*;
@@ -503,6 +589,10 @@ mod imp {
     pub fn taskbar_info() -> Option<((i32, i32, i32, i32), Option<i32>, bool, bool)> {
         None
     }
+    pub fn taskbar_buttons() -> Option<(i32, i32, i32)> {
+        None
+    }
+    pub fn round_corners(_h: isize, _r: i32) {}
     pub fn fullscreen_app_in_front() -> bool {
         false
     }

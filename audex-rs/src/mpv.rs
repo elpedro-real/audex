@@ -71,6 +71,7 @@ impl Mpv {
             cmd.args(&base).args(&extra);
             cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
             let mut proc = cmd.spawn().map_err(|e| format!("Could not start mpv: {e}"))?;
+            core::end_with_app(&proc);
             match connect(&path, &mut proc) {
                 Ok(conn) => {
                     return Ok(Mpv { proc, conn, path, buf: Vec::new(), rid: 0, last_error: None });

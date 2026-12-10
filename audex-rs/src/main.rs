@@ -81,9 +81,7 @@ fn main() {
         };
     }
     if core::build_number() > 0 {
-        if let Ok(cur) = std::env::current_exe() {
-            let _ = std::fs::remove_file(cur.with_extension("exe.old"));
-        }
+        app::remove_update_leftovers();
     }
     let _ = std::fs::create_dir_all(&*core::DATA_DIR);
     core::log(format!("---- Audex {} (Rust) starting", core::version_name(core::build_number())));

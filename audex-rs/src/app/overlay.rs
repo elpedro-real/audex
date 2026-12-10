@@ -31,7 +31,7 @@ fn tb_id() -> ViewportId {
 pub(crate) struct Ov {
     pub on: bool,
     builder: Option<ViewportBuilder>,
-    hwnd: isize,
+    pub(super) hwnd: isize,
     created: bool,
     applied: bool,
     size: Vec2,
@@ -46,7 +46,7 @@ pub(crate) struct Ov {
 pub(crate) struct Tb {
     pub on: bool,
     builder: Option<ViewportBuilder>,
-    hwnd: isize,
+    pub(super) hwnd: isize,
     created: bool,
     shown: bool,
     geo: Option<(i32, i32, i32, i32)>,
@@ -123,7 +123,7 @@ impl App {
         if self.x.ov.on {
             self.load_lyrics();
         }
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     pub(super) fn set_overlay_size(&mut self, name: &str) {
@@ -171,7 +171,7 @@ impl App {
         win::popup(names, checked, Box::new(move |i| {
             if let Some(Some(a)) = acts.get_mut(i).map(Option::take) {
                 let _ = tx.send(a);
-                ctx.request_repaint();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
                 ctx.request_repaint_of(ov_id());
             }
         }));
@@ -316,6 +316,7 @@ impl App {
             let full = ctx.screen_rect();
             #[allow(non_snake_case)]
             let Z = |v: f32| (v * z).round().max(1.0);
+            win::round_corners(self.x.ov.hwnd, (Z(20.0) * ctx.pixels_per_point()).round() as i32);
             ui.painter().rect(full.shrink(0.5), Z(20.0), p.card, Stroke::new(1.0_f32, mix(p.card, p.fg, 0.14)), StrokeKind::Inside);
             // background: drag to move, edges to resize, wheel for volume, right-click for options
             let bg = ui.interact(full, Id::new("ov-bg"), Sense::click_and_drag());
@@ -511,13 +512,27 @@ impl App {
         }
         let sc = self.x.ppp.max(0.5);
         let h = (tbh - 2 * 4.max((tbh as f32 * 0.12) as i32)).max(30);
-        let w = (h as f32 * 7.4) as i32;
+        let ideal = (h as f32 * 7.4) as i32;
+        let least = (h as f32 * 4.2) as i32; // cover, a short title and the three buttons
         let y = t + (tbh - h) / 2;
-        let x = if self.s.str("taskbar_side") == "left" {
-            l + (12.0 * sc) as i32 + if widgets { (150.0 * sc) as i32 } else { 0 }
-        } else {
-            tray_left.unwrap_or(r - (250.0 * sc) as i32) - w - (10.0 * sc) as i32
+        let gap = (10.0 * sc) as i32;
+        let tray = tray_left.unwrap_or(r - (250.0 * sc) as i32);
+        // the free stretches left and right of the taskbar's own buttons (asked from Windows itself;
+        // a rough guess until the first answer comes in)
+        let (left_free, right_free) = match win::taskbar_buttons() {
+            Some((lo, hi, wr)) => ((wr.max(l) + gap, lo - gap), (hi + gap, tray - gap)),
+            None => {
+                let wl = l + (12.0 * sc) as i32 + if widgets { (150.0 * sc) as i32 } else { 0 };
+                let mid = (l + r) / 2;
+                ((wl, mid - (300.0 * sc) as i32), (mid + (300.0 * sc) as i32, tray - gap))
+            }
         };
+        let fit = |(a, b): (i32, i32)| (b - a >= least).then(|| (b - a).min(ideal));
+        let left_first = self.s.str("taskbar_side") == "left";
+        let order = if left_first { [(left_free, true), (right_free, false)] } else { [(right_free, false), (left_free, true)] };
+        // your side if the player fits there, else the other side; narrower when it has to be
+        let ((a, b), on_left, w) = order.iter().find_map(|(span, lft)| fit(*span).map(|w| (*span, *lft, w)))?;
+        let x = if on_left { a } else { b - w };
         Some((x, y, w, h))
     }
 
@@ -581,6 +596,7 @@ impl App {
             let full = ctx.screen_rect();
             let h = full.height();
             let rad = (h * 0.24).max(6.0);
+            win::round_corners(self.x.tb.hwnd, (rad * ctx.pixels_per_point()).round() as i32);
             ui.painter().rect(full.shrink(0.5), rad, bgc, Stroke::new(1.0_f32, line), StrokeKind::Inside);
             let pad = h * 0.16;
             let cs = h - 2.0 * pad;

@@ -163,7 +163,7 @@ impl App {
         self.x.cf.cf_t0 = None;
         self.send(Cmd::Volume(0.0));
         self.next(true);
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
         // fade the next song in on the main player, timed by its own position (so a slow start is fine)
         let Some(me) = self.x.me.clone() else { return };
         std::thread::spawn(move || loop {

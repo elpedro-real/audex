@@ -1,6 +1,10 @@
 //! The window: Classic layout (top bar, sidebar, page, Now playing panel, player bar).
 
 pub mod win;
+
+pub fn remove_update_leftovers() {
+    update::remove_leftovers();
+}
 mod account;
 mod artist;
 mod chill;
@@ -400,7 +404,7 @@ impl App {
             let c = ctx.clone();
             win::start(Box::new(move |cmd| {
                 let _ = tx.send(Box::new(move |a: &mut App| a.tray_cmd(cmd)));
-                c.request_repaint();
+                c.request_repaint_of(egui::ViewportId::ROOT);
             }), true);
         }
         // the player
@@ -408,7 +412,7 @@ impl App {
         let wake = ctx.clone();
         match mpv::Mpv::start("main", vol) {
             Ok(m) => {
-                let e = Engine::start(m, ev_tx, move || wake.request_repaint());
+                let e = Engine::start(m, ev_tx, move || wake.request_repaint_of(egui::ViewportId::ROOT));
                 let _ = e.tx.send(Cmd::Af(mpv::af_chain(&app.s, false)));
                 app.eng = Some(e);
             }
@@ -427,7 +431,7 @@ impl App {
                     let n = std::io::Read::read(&mut &conn, &mut buf).unwrap_or(0);
                     if &buf[..n] == b"show" {
                         let _ = tx.send(Box::new(|a: &mut App| a.show_window()));
-                        c.request_repaint();
+                        c.request_repaint_of(egui::ViewportId::ROOT);
                     }
                 }
             });
@@ -476,7 +480,7 @@ impl App {
         std::thread::spawn(move || {
             let r = work(yt);
             let _ = tx.send(Box::new(move |a: &mut App| done(a, r)));
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
     }
 
@@ -489,7 +493,7 @@ impl App {
     fn toast(&mut self, text: &str, secs: f64) {
         self.toast = Some((text.to_string(), core::now() + secs));
         self.x.toast_open = None;
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     fn show_window(&self) {
@@ -557,6 +561,13 @@ impl App {
             return;
         }
         self.quitting = true;
+        // Gone from the screen at once; the saving below happens out of sight.
+        win::hide_window(self.hwnd);
+        for h in [self.x.ov.hwnd, self.x.tb.hwnd] {
+            if h != 0 {
+                win::hide_window(h);
+            }
+        }
         self.flush_play();
         self.save();
         self.cf_stop();
@@ -566,7 +577,8 @@ impl App {
         self.send(Cmd::Quit);
         win::keep_awake(false);
         win::remove();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // mpv is in the app's job object and goes with it; a moment lets it take the quit cleanly.
+        std::thread::sleep(std::time::Duration::from_millis(60));
     }
 
     fn on_close_requested(&mut self, ctx: &egui::Context) {
@@ -741,7 +753,7 @@ impl App {
             let ctx = self.ctx.clone();
             self.res.resolve(vid, 0, Some(Box::new(move |r| {
                 let _ = tx.send(Box::new(move |a: &mut App| a.loaded(token, r)));
-                ctx.request_repaint();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
             })));
         } else {
             self.send(Cmd::Load { url: format!("https://music.youtube.com/watch?v={vid}"), ua: String::new(), direct: false });

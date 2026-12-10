@@ -99,6 +99,31 @@ pub fn find_exe(name: &str) -> Option<PathBuf> {
     cands.into_iter().find(|c| c.is_file())
 }
 
+/// Windows ends this child process the moment Audex exits, however it exits (a job object that
+/// kills what's in it when its last handle closes, which is when this process goes away).
+pub fn end_with_app(child: &std::process::Child) {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        static JOB: Lazy<isize> = Lazy::new(|| unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _,
+                                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+            job as isize
+        });
+        if *JOB != 0 {
+            AssignProcessToJobObject(*JOB as _, child.as_raw_handle() as _);
+        }
+    }
+    let _ = child;
+}
+
 /// Commands without a console window popping up on Windows.
 pub fn command(prog: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[allow(unused_mut)]

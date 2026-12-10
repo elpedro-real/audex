@@ -54,7 +54,7 @@ impl App {
         let (tx, ctx) = (self.jobs_tx.clone(), self.ctx.clone());
         move |n, total| {
             let _ = tx.send(Box::new(move |a: &mut App| a.toast(&format!("Finding the songs on YouTube Music… {n}/{total}"), 8.0)));
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 

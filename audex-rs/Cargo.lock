@@ -254,6 +254,7 @@ dependencies = [
  "sha1",
  "tao",
  "urlencoding",
+ "windows",
  "windows-sys 0.59.0",
  "winreg",
  "winresource",

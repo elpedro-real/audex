@@ -90,8 +90,9 @@ impl App {
         if manual {
             self.toast(&format!("Downloading Audex {}…", core::version_name(n)), 5.0);
         }
-        let Ok(cur) = std::env::current_exe() else { return };
-        let new = cur.with_extension("exe.new");
+        // downloaded into Audex's data folder, never next to the exe (that's often the desktop)
+        let _ = std::fs::create_dir_all(core::data("update"));
+        let new = core::data("update").join("new.exe");
         self.task(move |_| {
             use std::io::{Read, Write};
             let mut r = core::http().get(format!("{GITHUB_URL}/releases/download/latest/{ASSET}"))
@@ -133,8 +134,9 @@ impl App {
 
     /// "Restart to update" in Settings.
     pub(super) fn apply_update(&mut self) {
+        let cur = std::env::current_exe(); // where the new version will be once it's swapped in
         if self.install_update() {
-            if let Ok(cur) = std::env::current_exe() {
+            if let Ok(cur) = cur {
                 let mut c = std::process::Command::new(cur);
                 c.arg("--after-update");
                 #[cfg(windows)]
@@ -157,15 +159,27 @@ impl App {
             return false;
         }
         let Ok(cur) = std::env::current_exe() else { return false };
-        let old = cur.with_extension("exe.old");
         let r = (|| -> std::io::Result<()> {
-            if old.exists() {
-                std::fs::remove_file(&old)?;
-            }
-            std::fs::rename(&cur, &old)?;
-            if let Err(e) = std::fs::rename(&new, &cur) {
-                let _ = std::fs::rename(&old, &cur);
-                return Err(e);
+            // a running exe can't be overwritten, but it can be moved: into the data folder, or if that's
+            // on another drive, next to it as a hidden file. Either way it's deleted at the next start.
+            let parked = core::data("update").join("old.exe");
+            let _ = std::fs::remove_file(&parked);
+            let old = if std::fs::rename(&cur, &parked).is_ok() {
+                parked
+            } else {
+                let o = cur.with_extension("exe.old");
+                let _ = std::fs::remove_file(&o);
+                std::fs::rename(&cur, &o)?;
+                hide(&o);
+                o
+            };
+            if std::fs::rename(&new, &cur).is_err() {
+                // another drive: copy it over instead
+                if let Err(e) = std::fs::copy(&new, &cur) {
+                    let _ = std::fs::rename(&old, &cur);
+                    return Err(e);
+                }
+                let _ = std::fs::remove_file(&new);
             }
             Ok(())
         })();
@@ -179,6 +193,24 @@ impl App {
                 self.toast(&format!("Couldn't install the update: {e}"), 7.0);
                 false
             }
+        }
+    }
+}
+
+fn hide(p: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = core::command("attrib").arg("+h").arg(p).status();
+    }
+    let _ = p;
+}
+
+/// Old copies left by an update (ours, or the old Python version's "Audex.exe.old" next to the exe).
+pub fn remove_leftovers() {
+    let _ = std::fs::remove_file(core::data("update").join("old.exe"));
+    if let Ok(cur) = std::env::current_exe() {
+        for ext in ["exe.old", "exe.new"] {
+            let _ = std::fs::remove_file(cur.with_extension(ext));
         }
     }
 }

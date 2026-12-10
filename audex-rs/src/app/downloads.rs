@@ -272,7 +272,7 @@ impl App {
                     let send = |ev: DlEvent| {
                         let t = t.clone();
                         let _ = jobs.send(Box::new(move |a: &mut App| a.dl_event(ev, &t)));
-                        ctx.request_repaint();
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
                     };
                     let ev = one(&t, &folder, &send);
                     {

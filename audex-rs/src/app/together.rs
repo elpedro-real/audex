@@ -322,10 +322,10 @@ impl App {
         let (tx2, ctx2) = (tx.clone(), ctx.clone());
         let room = Room::new(code, move |m| {
             let _ = tx.send(Box::new(move |a: &mut App| a.lt_msg(m)));
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }, move |ok| {
             let _ = tx2.send(Box::new(move |a: &mut App| a.lt_conn(ok)));
-            ctx2.request_repaint();
+            ctx2.request_repaint_of(egui::ViewportId::ROOT);
         });
         let me = room.me.clone();
         // everyone in the room can steer; whoever changed something last is the "leader" whose player
@@ -584,7 +584,7 @@ impl App {
             self.prefetch();
         }
         self.x.lt.applying = false;
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     /// Every player status: the leader tells the others when something drifted; a follower lines

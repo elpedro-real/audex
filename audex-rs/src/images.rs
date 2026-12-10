@@ -86,7 +86,7 @@ impl Images {
                 for url in rx {
                     let r = fetch(&url);
                     let _ = tx.send((url, r));
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             });
         }
